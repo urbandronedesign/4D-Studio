@@ -4,7 +4,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    gpus: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     shm_size: "16gb"
     environment:
       PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"

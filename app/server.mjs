@@ -91,10 +91,87 @@ function progressRaw(j) {
   if (m) return { pct: Math.round(100 * wViews * (0.15 + 0.85 * Number(m[2]) / 100)), stage: `Generating ${m[1]} views · ${m[2]}%` };
   return { pct: 1, stage: 'Tracking the body' };
 }
-function lastError(j) {
-  const lines = tailText(logOf(j)).replace(/\x1b\[[0-9;]*m/g, '').split(/[\r\n]+/).filter(Boolean);
-  const e = [...lines].reverse().find((l) => /^(error|\w*Error)\b|Error:|Exception:/.test(l.trim()));
-  return (e ?? lines.at(-1) ?? 'failed').trim().slice(0, 240);
+// ---------- failure diagnosis ------------------------------------------------------------------------------
+// The server writes a marker line into the job log before every attempt, so a retried job is diagnosed from its last attempt only.
+const MARK = '##### 4D Studio:';
+const appendLog = (j, text) => { try { fs.appendFileSync(logOf(j), `\n${MARK} ${text}\n`); } catch { /* data folder unavailable */ } };
+// Log text as a person would read it: no colour codes, and progress bars (\r updates) reduced to their last state.
+function cleanLines(file, bytes = 1 << 20) {
+  let text = tailText(file, bytes);
+  try { if (fs.statSync(file).size > bytes) text = text.slice(text.indexOf('\n') + 1); } catch { /* no log */ }
+  return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n')
+    .map((l) => l.split('\r').filter((s) => s.trim()).pop() ?? '').filter((l) => l.trim());
+}
+function attemptLines(j) {
+  const lines = cleanLines(logOf(j));
+  const k = lines.findLastIndex((l) => l.startsWith(`${MARK} attempt`));
+  return k >= 0 ? lines.slice(k + 1) : lines;
+}
+// Exceptions that only wrap the real error (a worker process failing inside the pipeline).
+const WRAPPER = /^(subprocess\.)?CalledProcessError\b|^SystemExit\b|^KeyboardInterrupt\b/;
+// Known failures and what to do about them, matched against the whole attempt log.
+const HINTS = [
+  [/No valid frames for input framing analysis/,
+    'The body tracker could not match a person to the foreground mask in any frame. The tracker keeps the largest person it detects, so other people in the clip (even small, in the background) are usually the cause; a figure that is not recognised as a person (very non-human proportions) is the other. Use a clip with a single person or humanoid and nobody else in frame.'],
+  [/GVHMR tracker produced no usable person track/,
+    'No person was detected in the clip, so the whole frame was used as the person box. Make sure one person or humanoid is clearly visible, whole body in frame.'],
+  [/timestamps contain a gap/,
+    'The video has an uneven frame rate (common for generated, edited or screen-recorded clips). Re-encode it to a constant frame rate and upload it again, for example:  ffmpeg -i in.mp4 -vf fps=30 -c:v libx264 -crf 16 out.mp4'],
+  [/CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|CUDA error: out of memory/,
+    'The GPU ran out of memory. Another program is probably using it (for example ComfyUI keeps models loaded): unload or close it and Retry. The view stage needs about 24-30 GB.'],
+  [/at least 4\.1 s is needed/, 'The clip is too short: 4DAnyone needs 121 frames, which is at least 4.1 s at 30 fps.'],
+  [/could not start Docker|error during connect|dockerDesktopLinuxEngine|Cannot connect to the Docker daemon/,
+    'Docker Desktop is not running. Start it, wait until it says the engine is running, then Retry.'],
+  [/no GPU visible|CUDA driver version is insufficient|Found no NVIDIA driver|torch\.cuda\.is_available\(\) is False/,
+    'The container cannot see the GPU. Restart Docker Desktop; if that does not help, update the NVIDIA driver.'],
+  [/No space left on device/, 'The disk holding the data folder (or Docker\'s disk image) is full. Free some space and Retry.'],
+  [/SMPLX_NEUTRAL|body_models.*No such file/, 'The SMPL-X body model is missing. Run  .\\setup.ps1 -SmplxZip <path to models_smplx_v1_1.zip>  and Retry.'],
+];
+function diagnose(j, exitCode = j.exitCode) {
+  const lines = attemptLines(j);
+  const tracebacks = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^Traceback \(most recent call last\):/.test(lines[i])) continue;
+    let k = i + 1;
+    while (k < lines.length && /^\s/.test(lines[k])) k++;   // frames are indented; the exception line is not
+    tracebacks.push({ text: lines.slice(i, k + 1).join('\n'), exception: (lines[k] ?? '').trim() });
+    i = k;
+  }
+  const errorLine = [...lines].reverse().find((l) => /^(error|fatal)\b|^\w+(Error|Exception)\b.*:|CUDA out of memory/i.test(l.trim()));
+  const root = tracebacks.find((t) => !WRAPPER.test(t.exception)) ?? tracebacks.at(-1);
+  let summary = root?.exception || errorLine?.trim() || j.error || lines.at(-1)?.trim() || 'failed (empty log)';
+  if (exitCode === 137 && !root) summary = 'The process was killed (exit code 137), usually because the computer ran out of memory.';
+  const all = lines.join('\n');
+  const hint = HINTS.filter(([re]) => re.test(all) || re.test(summary)).map(([, h]) => h)[0]
+    ?? (exitCode === 137 ? 'Out of system RAM: close other programs, or raise the WSL memory limit in %UserProfile%\\.wslconfig.' : null);
+  const failed = [...lines].reverse().find((l) => /^FAILED during: /.test(l))?.replace(/^FAILED during: /, '');
+  const started = [...lines].reverse().find((l) => / START /.test(l)) ?? '';
+  const stage = failed ?? (/web export/.test(started) ? 'Packaging for the web' : /4DGS fit/.test(started) ? '4D fit'
+    : /Generate \d+ target views/.test(all) ? 'Generating views' : /START inference/.test(started) ? 'Tracking the body'
+    : lines.length ? 'Checking the video' : 'Starting');
+  return { summary: summary.slice(0, 600), stage, hint, exitCode: exitCode ?? null,
+    traceback: tracebacks.map((t) => t.text).join('\n\n'), errorLine: errorLine?.trim() ?? null };
+}
+// A running job whose log and training file have not changed for a while is probably starved or hung.
+function idleMinutes(j) {
+  const t = [logOf(j), path.join(DATA, '4dgs', j.run, 'train.jsonl')].map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } });
+  const last = Math.max(...t, Date.parse(j.started ?? 0) || 0);
+  return last ? (Date.now() - last) / 60000 : 0;
+}
+const STALL_MIN = 15;
+// GPU memory, to warn when another program (e.g. ComfyUI) holds it. Cached: nvidia-smi takes ~100 ms.
+let gpuCache = { t: 0, v: null };
+function gpuMemory() {
+  if (Date.now() - gpuCache.t < 10000) return gpuCache.v;
+  let v = null;
+  const r = spawnSync('nvidia-smi', ['--query-gpu=memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'],
+    { encoding: 'utf8', windowsHide: true, timeout: 4000 });
+  if (r.status === 0) {
+    const [usedMB, totalMB, util] = r.stdout.trim().split('\n')[0].split(',').map((s) => Number(s.trim()));
+    if (totalMB) v = { usedMB, totalMB, util };
+  }
+  gpuCache = { t: Date.now(), v };
+  return v;
 }
 
 // ---------- runner (one job at a time) ---------------------------------------------------------------------
@@ -111,9 +188,10 @@ function pump() {
   const j = jobs.find((x) => x.status === 'queued');
   if (!j) return;
   const p = PRESETS[j.preset];
-  j.status = 'running'; j.started = now(); delete j.note; delete j.error; save();
+  j.status = 'running'; j.started = now(); delete j.note; clearFailure(j); save();
   spawnSync('docker', ['rm', '-f', container(j)], { windowsHide: true });           // leftover from an earlier attempt
   const src = j.src ?? `data/source/uploads/${j.file}`;
+  appendLog(j, `attempt started ${j.started} · preset ${j.preset} · ${src}`);
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   // run a private copy: bash reads scripts lazily, so editing pipeline.sh must not affect a running job
   const cmd = `cp /app/appsrc/pipeline.sh /tmp/pipeline.sh && bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.vpl} ${q(p.pitches)} ${p.steps}`
@@ -122,9 +200,14 @@ function pump() {
     '-v', `${WEB.replace(/\\/g, '/')}:/app/web:ro`, '-v', `${HERE.replace(/\\/g, '/')}:/app/appsrc:ro`,
     'fdanyone', 'bash', '-c', cmd];
   const r = spawnSync('docker', args, { cwd: DOCKER, encoding: 'utf8', windowsHide: true });
-  if (r.status !== 0) { j.status = 'failed'; j.error = `could not start Docker: ${(r.stderr || r.stdout || '').trim().split('\n').pop()}`; save(); return; }
+  if (r.status !== 0) {
+    const out = (r.stderr || r.stdout || String(r.error ?? '')).trim();
+    appendLog(j, `could not start Docker (exit ${r.status}):\n${out}`);
+    j.status = 'failed'; j.error = `could not start Docker: ${out.split('\n').pop()}`; j.errorStage = 'Starting'; j.failedAt = now(); save(); return;
+  }
   active = { job: j };
 }
+function clearFailure(j) { for (const k of ['error', 'errorStage', 'errorHint', 'exitCode', 'failedAt']) delete j[k]; }
 // Called every few seconds: notice when the active container has finished (or vanished) and record the outcome.
 function watch() {
   for (const j of pendingAdopt.splice(0)) {             // jobs that were running when the app (re)started
@@ -143,13 +226,25 @@ function finish(j, code) {
   if (j.status === 'cancelled') { save(); return pump(); }
   if (code === 0 && modelReady(j)) {
     try { gzipModels(j.run); j.status = 'done'; j.finished = now(); }
-    catch (e) { j.status = 'failed'; j.error = `export: ${e.message}`; }
+    catch (e) { j.status = 'failed'; j.error = `export: ${e.message}`; j.errorStage = 'Packaging for the web'; j.failedAt = now(); }
   } else {
-    j.pct = progress({ ...j, status: 'running' }).pct; j.status = 'failed'; j.error = lastError(j);
+    appendLog(j, `container exited with code ${code}`);
+    const d = diagnose(j, code);
+    j.pct = progress({ ...j, status: 'running' }).pct; j.status = 'failed';
+    Object.assign(j, { error: d.summary, errorStage: d.stage, errorHint: d.hint ?? undefined, exitCode: code, failedAt: now() });
+    console.error(`[${j.run}] failed during ${d.stage} (exit ${code}): ${d.summary}`);
   }
   save(); pump();
 }
 if (!READONLY) setInterval(watch, 4000);
+// Jobs that failed before failures were diagnosed: replace the old last-error-line message with the root cause.
+if (!READONLY) {
+  for (const j of jobs.filter((x) => x.status === 'failed' && !x.errorStage && fs.existsSync(logOf(x)))) {
+    const d = diagnose(j);
+    Object.assign(j, { error: d.summary, errorStage: d.stage, errorHint: d.hint ?? undefined });
+  }
+  save();
+}
 
 // Background: gzip any model that has no .gz yet (models exported outside the app), one at a time.
 async function precompress() {
@@ -183,7 +278,8 @@ function library() {
     const ex = j.src && j.src.includes('/pexels/') ? path.basename(j.src).replace(/\.[^.]+$/, '') : null;   // example clip still
     return ex && fs.existsSync(path.join(POSTERS, ex + '.jpg')) ? `/examples/${encodeURIComponent(ex)}.jpg` : null;
   };
-  return [...jobs, ...extra].map((j) => ({ ...j, title: displayName(j), ...progress(j), eta: eta(j), video: videoOf(j),
+  const stalled = (j) => { if (j.status !== 'running') return null; const m = idleMinutes(j); return m >= STALL_MIN ? Math.round(m) : null; };
+  return [...jobs, ...extra].map((j) => ({ ...j, title: displayName(j), ...progress(j), eta: eta(j), stalled: stalled(j), video: videoOf(j),
     poster: posterOf(j), cutout: fs.existsSync(path.join(DATA, 'web', j.run, 'poster.webp')), info: modelInfo(j.run) }))
     .sort((a, b) => {   // in progress first, then your captures (newest first), then the bundled examples
       const rank = (j) => (j.status === 'running' ? 0 : j.status === 'queued' ? 1 : j.example ? 3 : 2);
@@ -275,7 +371,37 @@ http.createServer(async (req, res) => {
       const busy = all.find((j) => j.status === 'running');
       return json(res, 200, { jobs: all, presets: PRESETS,
         gpu: busy ? { id: busy.id, title: busy.title, pct: busy.pct, stage: busy.stage } : null,
-        queued: all.filter((j) => j.status === 'queued').length });
+        gpuMem: gpuMemory(), queued: all.filter((j) => j.status === 'queued').length });
+    }
+    // Everything known about a job's outcome: root error, failing stage, hint, Python tracebacks, end of the log.
+    const det = p.match(/^\/api\/jobs\/([\w-]+)\/details$/);
+    if (det && req.method === 'GET') {
+      const j = jobs.find((x) => x.id === det[1]);
+      if (!j) return json(res, 404, { error: 'no such job' });
+      const d = diagnose(j);
+      const failed = j.status === 'failed';
+      return json(res, 200, { id: j.id, run: j.run, status: j.status, title: displayName(j), preset: j.preset,
+        created: j.created ?? null, started: j.started ?? null, failedAt: j.failedAt ?? null,
+        summary: failed ? ((j.errorStage ? j.error : null) ?? d.summary) : null, stage: failed ? (j.errorStage ?? d.stage) : progress(j).stage,
+        hint: failed ? (j.errorHint ?? d.hint) : null, exitCode: j.exitCode ?? null, traceback: d.traceback, errorLine: d.errorLine,
+        idleMin: j.status === 'running' ? Math.round(idleMinutes(j)) : null, stallMin: STALL_MIN,
+        logFile: logOf(j), logBytes: fs.existsSync(logOf(j)) ? fs.statSync(logOf(j)).size : 0, logTail: attemptLines(j).slice(-60).join('\n') });
+    }
+    // The job log: cleaned last lines (?lines=N, default 800), or the raw file as a download (?download=1).
+    const lg = p.match(/^\/api\/jobs\/([\w-]+)\/log$/);
+    if (lg && req.method === 'GET') {
+      const j = jobs.find((x) => x.id === lg[1]);
+      if (!j) return json(res, 404, { error: 'no such job' });
+      const file = logOf(j);
+      if (!fs.existsSync(file)) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('No log yet.'); }
+      if (url.searchParams.get('download')) {
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': fs.statSync(file).size,
+          'Content-Disposition': `attachment; filename="${j.run}.log"`, 'Cache-Control': 'no-store' });
+        return fs.createReadStream(file).pipe(res);
+      }
+      const n = Math.min(20000, Math.max(1, Number(url.searchParams.get('lines')) || 800));
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(cleanLines(file, 4 << 20).slice(-n).join('\n'));
     }
     if (p === '/api/examples' && req.method === 'GET') return json(res, 200, { examples: examples() });
     const poster = p.match(/^\/examples\/([\w.-]+\.jpg)$/);
@@ -343,7 +469,7 @@ http.createServer(async (req, res) => {
         j.status = 'cancelled'; save();
         if (wasRunning) spawn('docker', ['stop', '-t', '5', container(j)], { stdio: 'ignore', windowsHide: true });
       } else if (act[2] === 'retry' && ['failed', 'cancelled'].includes(j.status)) {
-        j.status = 'queued'; delete j.error; save(); pump();
+        j.status = 'queued'; clearFailure(j); save(); pump();
       } else if (act[2] === 'remove' && ['failed', 'cancelled', 'done'].includes(j.status)) {
         jobs = jobs.filter((x) => x !== j); save();      // forgets the job; files on disk are kept
       }

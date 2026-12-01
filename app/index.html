@@ -18,6 +18,7 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
 body { min-height: 100vh; }
 a { color: inherit; }
@@ -179,6 +180,42 @@ dialog::backdrop { background: rgba(5,5,7,.68); backdrop-filter: blur(4px); }
 .toast { display: flex; align-items: center; gap: 10px; min-width: 260px; max-width: 380px; padding: 12px 14px; border-radius: 12px;
          background: var(--surface-2); border: 1px solid var(--line-strong); box-shadow: 0 18px 40px -10px rgba(0,0,0,.7); animation: rise .25s ease; }
 .toast.bad { border-color: rgba(248,113,113,.4); }
+.toast.bad > svg { color: var(--bad); }
+.toast span { min-width: 0; overflow-wrap: anywhere; }
+.toast .act { margin-left: auto; flex: none; }
+
+/* ---------- job details (errors and logs) ---------- */
+#errDlg { width: min(940px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+#errDlg[open] { display: flex; flex-direction: column; }   /* the code panel shrinks so the footer buttons stay on screen */
+#errDlg .dlg-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; }
+#errDlg .pills, #errDlg .err-summary, #errDlg .hint, #errDlg .det-tabs, #errDlg .code-tools { flex: none; }
+#errDlg pre.code { flex: 1 1 auto; min-height: 140px; }
+#errDlg .dlg-head h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); color: var(--fg-2); }
+.pill.bad { color: var(--bad); border-color: rgba(248,113,113,.35); }
+.pill.warn { color: var(--warn); border-color: rgba(251,191,36,.35); }
+.mono { font: 12.5px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.err-summary { margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: rgba(248,113,113,.08); border: 1px solid rgba(248,113,113,.3);
+               white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.hint { display: flex; gap: 10px; margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft);
+        border: 1px solid rgba(255,184,107,.28); color: var(--fg-2); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.hint svg { color: var(--accent); margin-top: 1px; }
+.hint.warn svg { color: var(--warn); }
+.det-tabs { display: inline-flex; margin-bottom: 8px; }
+pre.code { margin: 0; height: 44vh; overflow: auto; padding: 12px 14px; border-radius: 12px; background: #09090b; border: 1px solid var(--line);
+           color: #d4d4da; white-space: pre; tab-size: 4; user-select: text; }
+pre.code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.code-tools { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+.code-tools label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.code-tools .spacer { flex: 1; }
+#errDlg .dlg-foot { flex-wrap: wrap; }
+.card .meta.link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.card .meta.warn { color: var(--warn); }
+.scrim .btn { margin-top: 6px; }
+.status.warn { color: var(--warn); border-color: rgba(251,191,36,.35); }
+.status.warn .dot { background: var(--warn); box-shadow: 0 0 0 3px rgba(251,191,36,.15); }
+@media (max-width: 560px) { pre.code { height: 50vh; } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 
 .credits { max-width: 1200px; margin: 0 auto; padding: 0 16px 28px; font-size: 11px; line-height: 1.6; color: #5d5d66; text-align: center; }
@@ -212,6 +249,9 @@ dialog::backdrop { background: rgba(5,5,7,.68); backdrop-filter: blur(4px); }
   <symbol id="i-retry" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></symbol>
+  <symbol id="i-log" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM9 12h7M9 16h7M9 8h3"/></symbol>
   <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
 </svg>
 
@@ -304,6 +344,28 @@ dialog::backdrop { background: rgba(5,5,7,.68); backdrop-filter: blur(4px); }
   <div class="dlg-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="askOk">OK</button></div>
 </dialog>
 
+<dialog id="errDlg" aria-labelledby="errTitle">
+  <div class="dlg-head"><h2 id="errTitle">Details</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+  <div class="dlg-body">
+    <div class="pills" id="errPills"></div>
+    <p class="err-summary mono" id="errSummary" hidden></p>
+    <div class="hint" id="errHint" hidden><svg class="i"><use href="#i-alert"/></svg><span></span></div>
+    <div class="tabs det-tabs" role="tablist" id="detTabs">
+      <button role="tab" data-t="trace" aria-selected="true">Error</button>
+      <button role="tab" data-t="log" aria-selected="false">Log</button>
+    </div>
+    <pre class="code mono" id="detCode" tabindex="0" aria-label="Error details"></pre>
+    <div class="code-tools"><span id="detNote"></span><span class="spacer"></span><label><input type="checkbox" id="detWrap"> Wrap lines</label>
+      <button class="btn ghost sm" id="detCopy"><svg class="i"><use href="#i-copy"/></svg>Copy this</button></div>
+  </div>
+  <div class="dlg-foot">
+    <span class="note" id="errFile"></span>
+    <a class="btn ghost" id="errDownload" download><svg class="i"><use href="#i-download"/></svg>Download log</a>
+    <button class="btn" id="errCopy"><svg class="i"><use href="#i-copy"/></svg>Copy for a bug report</button>
+    <button class="btn primary" id="errRetry" hidden><svg class="i"><use href="#i-retry"/></svg>Retry</button>
+  </div>
+</dialog>
+
 <div id="toasts" aria-live="polite"></div>
 
 <script>
@@ -313,12 +375,41 @@ const icon = (n, cls = 'i') => `<svg class="${cls}"><use href="#i-${n}"/></svg>`
 const fmtMin = (m) => m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min` : `${m} min`;
 
 // ---------- toasts & dialogs ----------
-function toast(text, kind = '') {
+// action: { label, run } adds a button; errors stay longer so there is time to click it.
+function toast(text, kind = '', action = null) {
   const t = document.createElement('div');
   t.className = `toast ${kind}`;
+  t.setAttribute('role', kind === 'bad' ? 'alert' : 'status');
   t.innerHTML = `${icon(kind === 'bad' ? 'alert' : 'check')}<span>${esc(text)}</span>`;
+  if (action) {
+    const b = document.createElement('button');
+    b.className = 'btn sm act'; b.textContent = action.label;
+    b.onclick = () => { t.remove(); action.run(); };
+    t.append(b);
+  }
   $('toasts').append(t);
-  setTimeout(() => t.remove(), 4200);
+  setTimeout(() => t.remove(), action ? 12000 : kind === 'bad' ? 7000 : 4200);
+}
+// navigator.clipboard only exists on secure origins (localhost, https); the LAN address (-Lan) is plain http.
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* fall back */ }
+  const ta = Object.assign(document.createElement('textarea'), { value: text });
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  (document.querySelector('dialog[open]') ?? document.body).append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* unsupported */ }
+  ta.remove();
+  return ok;
+}
+// fetch that turns HTTP and network failures into an Error with the server's message.
+async function api(url, opts) {
+  let r;
+  try { r = await fetch(url, opts); } catch (e) { throw new Error(`The 4D Studio server is not reachable (${e.message}). Is start.ps1 still running?`); }
+  const body = await r.text();
+  let data = null; try { data = JSON.parse(body); } catch { /* not JSON */ }
+  if (!r.ok) throw new Error(data?.error ?? (body.slice(0, 300) || `HTTP ${r.status}`));
+  return data ?? body;
 }
 document.querySelectorAll('dialog').forEach((d) => {
   d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
@@ -368,6 +459,8 @@ $('pv').addEventListener('loadedmetadata', (e) => {
   else checks.push([d > 12 ? 'warn' : 'ok', `${d.toFixed(1)} s. The first 121 frames (about 5 s) are used.`]);
   checks.push([Math.min(w, h) >= 720 ? 'ok' : 'warn', `${w}×${h}${Math.min(w, h) < 720 ? ': low resolution, expect a softer result' : ''}`]);
   checks.push(['ok', 'Keep the whole body in frame, feet included, for the best result']);
+  const gw = gpuWarning();
+  if (gw) checks.push(['warn', gw]);
   $('checks').innerHTML = checks.map(([k, t]) => `<li class="${k}">${icon(k === 'ok' ? 'check' : 'alert')}<span>${esc(t)}</span></li>`).join('');
   $('startBtn').disabled = checks.some(([k]) => k === 'bad');
 });
@@ -390,9 +483,10 @@ $('startBtn').onclick = async () => {
   const preset = document.querySelector('input[name=preset]:checked').value;
   const title = $('nameIn').value.trim();
   $('startBtn').disabled = true;
-  let job;
+  let job, why = '';
   if (chosen.kind === 'example') {
-    job = (await (await fetch(`/api/start?clip=${encodeURIComponent(chosen.clip)}&preset=${preset}`, { method: 'POST' })).json()).job;
+    try { job = (await api(`/api/start?clip=${encodeURIComponent(chosen.clip)}&preset=${preset}`, { method: 'POST' })).job; }
+    catch (e) { why = e.message; console.error('[4D Studio] could not start the capture:', e); }
   } else {
     uploading = true;
     $('ubar').hidden = false;
@@ -401,14 +495,21 @@ $('startBtn').onclick = async () => {
       const xhr = new XMLHttpRequest();
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) { const p = Math.round(100 * e.loaded / e.total);
         $('ubar').firstElementChild.style.width = `${p}%`; $('startBtn').textContent = `Uploading ${p}%`; } };
-      xhr.onloadend = () => { try { resolve(JSON.parse(xhr.responseText).job); } catch { resolve(null); } };
+      xhr.onloadend = () => {
+        let data = null; try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+        if (!data?.job) {
+          why = data?.error ?? (xhr.status ? `HTTP ${xhr.status} ${xhr.responseText.slice(0, 200)}` : 'the server is not reachable');
+          console.error('[4D Studio] upload failed:', xhr.status, xhr.responseText);
+        }
+        resolve(data?.job ?? null);
+      };
       xhr.open('POST', `/api/upload?name=${encodeURIComponent(chosen.file.name)}&preset=${preset}`);
       xhr.send(chosen.file);
     });
     uploading = false;
     $('startBtn').textContent = 'Start processing';
   }
-  if (!job) { toast('Could not start the capture.', 'bad'); $('startBtn').disabled = false; return; }
+  if (!job) { toast(`Could not start the capture: ${why || 'unknown error'}`, 'bad'); $('startBtn').disabled = false; return; }
   if (title) await fetch(`/api/jobs/${job.id}/rename`, { method: 'POST', body: JSON.stringify({ title }) });
   $('newDlg').close();
   toast(`“${title || job.name}” is queued.`);
@@ -459,15 +560,139 @@ function setFilter(f) {
 $('tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) setFilter(b.dataset.f); };
 const STEPS = ['Tracking', 'Views', '4D fit', 'Packaging'];
 
+let lastData = null;
+const NEED_GB = 24;   // the view stage peaks at ~23 GB allocated, ~30 GB reserved
+// When no job runs, memory in use belongs to other programs (ComfyUI, games...). Returns a warning or null.
+function gpuWarning() {
+  const m = lastData?.gpuMem;
+  if (!m || lastData.gpu) return null;
+  const free = (m.totalMB - m.usedMB) / 1024, used = m.usedMB / 1024;
+  return free < NEED_GB ? `Only ${free.toFixed(0)} GB of GPU memory is free: other programs use ${used.toFixed(0)} GB (for example ComfyUI keeps models loaded). `
+    + `Processing needs about ${NEED_GB} GB and will crawl or fail; unload or close them first.` : null;
+}
+let wasOffline = false;
 async function refresh() {
   let data;
-  try { data = await (await fetch('/api/jobs', { cache: 'no-store' })).json(); } catch { $('gpuText').textContent = 'Server offline'; return; }
+  try { data = await api('/api/jobs', { cache: 'no-store' }); }
+  catch (e) {
+    $('gpuText').textContent = 'Server offline'; $('gpu').classList.add('warn');
+    if (!wasOffline) console.error('[4D Studio]', e.message);
+    wasOffline = true; return;
+  }
+  wasOffline = false;
+  lastData = data;
   jobs = data.jobs;
-  const g = $('gpu');
+  const g = $('gpu'), gw = gpuWarning();
   g.classList.toggle('busy', !!data.gpu);
-  $('gpuText').textContent = data.gpu ? `Processing ${data.gpu.title} · ${data.gpu.pct}%` + (data.queued ? ` · ${data.queued} queued` : '') : 'GPU idle';
+  g.classList.toggle('warn', !!gw);
+  g.title = gw ?? '';
+  $('gpuText').textContent = data.gpu ? `Processing ${data.gpu.title} · ${data.gpu.pct}%` + (data.queued ? ` · ${data.queued} queued` : '')
+    : gw ? `GPU busy with other programs · ${(data.gpuMem.usedMB / 1024).toFixed(0)} GB used` : 'GPU idle';
+  reportFailures();
   render();
 }
+
+// ---------- failures: console, toast, details dialog ----------
+// Every failed job is written to the browser console once per page load (full error, traceback and end of the log);
+// a job that fails while the page is open also gets a toast with a button to the details.
+const reported = new Set();
+let firstLoad = true;
+function reportFailures() {
+  for (const j of jobs.filter((x) => x.status === 'failed' && !x.external)) {
+    const key = `${j.id}:${j.failedAt ?? j.error}`;
+    if (reported.has(key)) continue;
+    reported.add(key);
+    logFailure(j);
+    if (!firstLoad) toast(`“${j.title}” failed: ${j.error ?? 'unknown error'}`, 'bad', { label: 'View error', run: () => showDetails(j.id) });
+  }
+  firstLoad = false;
+}
+async function logFailure(j) {
+  let d;
+  try { d = await api(`/api/jobs/${j.id}/details`); } catch (e) { console.error(`[4D Studio] “${j.title}” failed: ${j.error}`, e); return; }
+  console.groupCollapsed(`%c[4D Studio] “${d.title}” failed during ${d.stage}: ${d.summary}`, 'color:#f87171');
+  console.error(d.summary);
+  if (d.hint) console.info(`Hint: ${d.hint}`);
+  if (d.traceback) console.log(d.traceback);
+  console.log(`Last lines of the log (${d.logFile}):\n${d.logTail}`);
+  console.log('Job:', d);
+  console.groupEnd();
+}
+
+let det = null, detTab = 'trace', detLog = '', detTimer = null;
+async function showDetails(id) {
+  closeMenu();
+  try { det = await api(`/api/jobs/${id}/details`); } catch (e) { toast(e.message, 'bad'); return; }
+  const failed = det.status === 'failed', running = det.status === 'running';
+  $('errTitle').textContent = failed ? `Failed: ${det.title}` : `Log: ${det.title}`;
+  const when = (t) => t ? new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
+  const stalled = running && det.idleMin >= det.stallMin;
+  $('errPills').innerHTML = [
+    `<span class="pill ${failed ? 'bad' : stalled ? 'warn' : ''}">${esc({ failed: 'Failed', running: stalled ? `No progress for ${det.idleMin} min` : 'Running',
+      queued: 'Queued', cancelled: 'Cancelled', done: 'Ready' }[det.status] ?? det.status)}</span>`,
+    det.stage ? `<span class="pill">${failed ? 'During: ' : ''}${esc(det.stage)}</span>` : '',
+    det.exitCode != null ? `<span class="pill">Exit code ${esc(det.exitCode)}</span>` : '',
+    `<span class="pill">${det.preset === 'best' ? 'Production' : 'Preview'}</span>`,
+    det.started ? `<span class="pill">Started ${esc(when(det.started))}</span>` : '',
+    det.failedAt ? `<span class="pill">Failed ${esc(when(det.failedAt))}</span>` : '',
+    `<span class="pill mono">${esc(det.run)}</span>`,
+  ].join('');
+  $('errSummary').hidden = !failed; $('errSummary').textContent = det.summary ?? '';
+  const hint = det.hint ?? (stalled ? `The log has not changed for ${det.idleMin} minutes. The usual cause is another program holding GPU memory `
+    + `(for example ComfyUI), which makes the pipeline crawl. Free the GPU, then Cancel and Retry: finished steps are kept.` : null);
+  $('errHint').hidden = !hint; $('errHint').classList.toggle('warn', stalled && !det.hint);
+  $('errHint').querySelector('span').textContent = hint ?? '';
+  $('errRetry').hidden = !['failed', 'cancelled'].includes(det.status);
+  $('errDownload').href = `/api/jobs/${det.id}/log?download=1`;
+  $('errFile').textContent = det.logBytes ? `${det.logFile} · ${(det.logBytes / 1048576).toFixed(1)} MB` : 'No log yet';
+  $('errFile').title = det.logFile;
+  detLog = '';
+  setDetTab(failed && det.traceback ? 'trace' : 'log');
+  if (!$('errDlg').open) $('errDlg').showModal();
+  clearInterval(detTimer);
+  if (running) detTimer = setInterval(() => { if (detTab === 'log') loadLog(true); }, 3000);
+}
+async function loadLog(follow = false) {
+  const pre = $('detCode'), atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+  try { detLog = await api(`/api/jobs/${det.id}/log?lines=2000`); } catch (e) { detLog = `Could not load the log: ${e.message}`; }
+  if (detTab !== 'log') return;
+  pre.textContent = detLog || 'The log is empty.';
+  $('detNote').textContent = `Last ${Math.min(2000, detLog.split('\n').length)} lines · progress bars shown in their last state`;
+  if (!follow || atBottom) pre.scrollTop = pre.scrollHeight;
+}
+function setDetTab(t) {
+  detTab = t;
+  $('detTabs').querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.t === t)));
+  $('detTabs').querySelector('[data-t=trace]').hidden = !det.traceback && det.status !== 'failed';
+  const pre = $('detCode');
+  if (t === 'trace') {
+    pre.textContent = det.traceback || `${det.errorLine ?? det.summary ?? ''}\n\n(no Python traceback in the log; see the Log tab)\n\n--- end of the log ---\n${det.logTail}`;
+    $('detNote').textContent = det.traceback ? 'Python tracebacks from the last attempt, in log order' : '';
+    pre.setAttribute('aria-label', 'Error traceback');
+    pre.scrollTop = 0;
+  } else {
+    pre.setAttribute('aria-label', 'Job log');
+    pre.textContent = detLog || 'Loading…';
+    loadLog();
+  }
+}
+$('detTabs').onclick = (e) => { const b = e.target.closest('button'); if (b && det) setDetTab(b.dataset.t); };
+$('detCopy').onclick = async () => toast(await copyText($('detCode').textContent) ? `${detTab === 'log' ? 'Log' : 'Error'} copied.` : 'Copy failed: select the text and press Ctrl+C.');
+$('detWrap').onchange =(e) => $('detCode').classList.toggle('wrap', e.target.checked);
+$('errDlg').addEventListener('close', () => { clearInterval(detTimer); det = null; });
+$('errRetry').onclick = async () => { const j = jobs.find((x) => x.id === det?.id); $('errDlg').close(); if (j) await action(j, 'retry'); };
+$('errCopy').onclick = async () => {
+  if (!det) return;
+  const text = [
+    `4D Studio job "${det.title}" (${det.run}) · ${det.status}${det.stage ? ` · stage: ${det.stage}` : ''}${det.exitCode != null ? ` · exit code ${det.exitCode}` : ''}`,
+    `preset: ${det.preset} · started: ${det.started ?? '-'} · failed: ${det.failedAt ?? '-'}`,
+    det.summary ? `\nError: ${det.summary}` : '',
+    det.hint ? `Hint: ${det.hint}` : '',
+    det.traceback ? `\n${det.traceback}` : '',
+    `\n--- last lines of ${det.logFile} ---\n${det.logTail}`,
+  ].filter(Boolean).join('\n');
+  toast(await copyText(text) ? 'Error and log excerpt copied.' : 'Copy failed: select the text and press Ctrl+C.', '');
+};
 
 function cardHTML(j) {
   const ready = j.status === 'done', active = j.status === 'running' || j.status === 'queued', failed = !ready && !active;
@@ -485,10 +710,13 @@ function cardHTML(j) {
     overlay = `<div class="scrim">${queued ? '<div class="big" style="font-size:16px">Queued</div>' : `<div class="big">${j.pct}%</div>`}
       <div class="steps">${STEPS.map((_, k) => `<i class="${queued ? '' : k + 1 < step ? 'done' : k + 1 === step ? 'now' : ''}" style="--p:${within}%"></i>`).join('')}</div>
       <div class="steplabels">${STEPS.map((s, k) => `<span class="${!queued && k + 1 === step ? 'on' : ''}">${s}</span>`).join('')}</div></div>`;
-    meta = queued ? esc(j.stage) : `${esc(j.stage.replace(/ · \d+%$/, ''))}${j.eta != null ? ` · ${fmtMin(j.eta)} left` : ''}`;
+    meta = queued ? esc(j.stage) : j.stalled ? `No progress for ${j.stalled} min · view log`
+      : `${esc(j.stage.replace(/ · \d+%$/, ''))}${j.eta != null ? ` · ${fmtMin(j.eta)} left` : ''}`;
   } else if (failed) {
-    overlay = `<div class="scrim center">${icon('alert')}<div>${j.status === 'cancelled' ? 'Cancelled' : 'Failed'}</div></div>`;
-    meta = j.status === 'cancelled' ? 'Stopped before it finished' : esc(j.error ?? 'Something went wrong');
+    const cancelled = j.status === 'cancelled';
+    overlay = `<div class="scrim center">${icon('alert')}<div>${cancelled ? 'Cancelled' : `Failed${j.errorStage ? ` during ${esc(j.errorStage.toLowerCase())}` : ''}`}</div>
+      ${cancelled ? '' : `<button class="btn sm" data-a="details">${icon('log')}View error</button>`}</div>`;
+    meta = cancelled ? 'Stopped before it finished' : esc(j.error ?? 'Something went wrong');
   } else {
     overlay = `<span class="play-hint"><span>${icon('play')}</span></span>${info ? `<span class="dur">${info.seconds.toFixed(1)} s</span>` : ''}`;
     meta = [info ? `${info.mb} MB` : null, info ? `${Math.round(info.gaussians / 1000)}k splats` : null,
@@ -499,7 +727,8 @@ function cardHTML(j) {
     : `<div class="thumb">${media}<div class="badges">${badges}</div>${overlay}</div>`;
   return `<article class="card" data-id="${esc(j.id)}">${thumb}<div class="card-body"><div class="title-row"><h3 title="${esc(j.title)}">${esc(j.title)}</h3>
     <button class="icon-btn" data-menu aria-label="More actions for ${esc(j.title)}" aria-haspopup="menu">${icon('more')}</button></div>
-    <div class="meta ${failed && j.status !== 'cancelled' ? 'bad' : ''}" title="${failed ? esc(j.error ?? '') : ''}">${meta}</div></div></article>`;
+    <div class="meta ${failed && j.status !== 'cancelled' ? 'bad link' : j.stalled ? 'warn link' : ''}" ${(failed && j.status !== 'cancelled') || j.stalled
+      ? `data-a="details" role="button" tabindex="0" title="${esc(j.error ?? 'View the log')} (click for details)"` : ''}>${meta}</div></div></article>`;
 }
 
 function menuHTML(j) {
@@ -507,6 +736,8 @@ function menuHTML(j) {
   if (j.status === 'done') items.push(`<a href="/play/${encodeURIComponent(j.run)}/">${icon('open')}Open player</a>`);
   items.push(`<button data-a="rename">${icon('edit')}Rename</button>`);
   if (j.video) items.push(`<button data-a="source">${icon('film')}Source video</button>`);
+  if (j.status === 'failed') items.push(`<button data-a="details">${icon('alert')}View error</button>`);
+  else if (!j.external && j.status !== 'queued') items.push(`<button data-a="details">${icon('log')}View log</button>`);
   if (['failed', 'cancelled'].includes(j.status)) items.push(`<button data-a="retry">${icon('retry')}Retry</button>`);
   if (['running', 'queued'].includes(j.status)) items.push(`<hr><button data-a="cancel" class="danger">${icon('stop')}Cancel processing</button>`);
   if (['failed', 'cancelled', 'done'].includes(j.status) && !j.external) items.push(`<hr><button data-a="remove" class="danger">${icon('trash')}Remove from library</button>`);
@@ -555,6 +786,8 @@ document.addEventListener('click', async (e) => {
     openMenu.querySelector('button, a')?.focus();
     return;
   }
+  const dt = e.target.closest('.card [data-a="details"]');
+  if (dt && !dt.closest('.menu')) { closeMenu(); showDetails(dt.closest('.card').dataset.id); return; }
   const item = e.target.closest('.menu [data-a]');
   if (item) {
     const j = jobs.find((x) => x.id === item.closest('.card').dataset.id);
@@ -564,10 +797,15 @@ document.addEventListener('click', async (e) => {
   }
   if (!e.target.closest('.menu')) closeMenu();
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeMenu();
+  const dt = e.target.closest?.('.meta[data-a="details"]');
+  if (dt && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); showDetails(dt.closest('.card').dataset.id); }
+});
 
 async function action(j, a) {
   if (a === 'source') { $('srcTitle').textContent = j.title; $('srcVid').src = j.video; $('srcDlg').showModal(); return; }
+  if (a === 'details') return showDetails(j.id);
   if (a === 'rename') {
     const t = await ask({ title: 'Rename', input: j.title, ok: 'Save' });
     if (t == null) return;
@@ -580,7 +818,8 @@ async function action(j, a) {
   if (a === 'remove') {
     if (!await ask({ title: 'Remove from library?', text: `“${j.title}” disappears from the list. Its files stay on disk.`, ok: 'Remove', danger: true })) return;
   }
-  await fetch(`/api/jobs/${j.id}/${a}`, { method: 'POST' });
+  try { await api(`/api/jobs/${j.id}/${a}`, { method: 'POST' }); }
+  catch (e) { console.error(`[4D Studio] ${a} failed for “${j.title}”:`, e); toast(`Could not ${a}: ${e.message}`, 'bad'); return; }
   toast({ cancel: 'Processing cancelled.', retry: 'Queued again.', remove: 'Removed from the library.' }[a]);
   refresh();
 }

@@ -2,6 +2,7 @@
 docker/.env
 
 # large or third-party content that setup.ps1 downloads / the image clones
+models_4Danyone/
 4DAnyone/
 models/
 data/
@@ -15,3 +16,4 @@ __pycache__/
 *.pyc
 web/*.png
 app/*.png
+docker/compose.yaml

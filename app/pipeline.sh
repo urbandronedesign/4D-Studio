@@ -8,6 +8,9 @@ gen="data/4danyone/$run"; gs="data/4dgs/$run"; web="data/web/$run"
 layers=$(( $(echo "$pitches" | tr -cd ',' | wc -c) + 1 ))
 t0=$(date +%s)
 stamp() { echo "[$(date +%H:%M:%S)] +$(( ($(date +%s) - t0) / 60 )) min: $*"; }
+# The app reads this line to tell which stage failed (see diagnose() in server.mjs).
+stage="Checking the video"
+trap 'echo "FAILED during: $stage"' ERR
 
 if [ -f "$gen/.views_done" ]; then
   stamp "SKIP inference (views already generated)"
@@ -26,16 +29,19 @@ else
       echo "error: the video is ${dur} s long; at least 4.1 s is needed (121 frames at 30 fps)"; exit 2
     fi
   fi
+  stage="Tracking the body and generating views"
   stamp "START inference ($(( vpl * layers )) views)"
   python inference.py --video_path "$video" --output_dir "$gen" --views_per_layer "$vpl" --layer_pitches "$pitches" "${fps_args[@]}"
   touch "$gen/.views_done"
   stamp "DONE inference"
 fi
 
+stage="4D fit"
 stamp "START 4DGS fit ($steps steps)"
 python reconstruct.py --data_dir "$gen" --output_dir "$gs" --steps "$steps"
 stamp "DONE 4DGS fit"
 
+stage="Packaging for the web"
 stamp "START web export"
 mkdir -p "$web"
 for d in 3 1; do
