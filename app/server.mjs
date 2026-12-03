@@ -31,12 +31,26 @@ const PRESETS = {
   fast: { label: 'Fast', views: 12, vpl: 6, pitches: '[0,30]', steps: 20000, minutes: 45, weights: [0.3, 0.65] },
   best: { label: 'Best', views: 48, vpl: 16, pitches: '[-10,15,35]', steps: 100000, minutes: 190, weights: [0.24, 0.73] },
 };
-// 4DAnything reconstructs the whole clip in one forward pass, from frames spread evenly over it. Measured on an RTX
-// 6000 Ada with 24 frames: 11 min and 21 GB (masks and cameras 2 min, reconstruction 9 min); 32 frames is extrapolated.
+// 4DAnything reconstructs the whole clip (or the trimmed part) in one forward pass, from exactly `frames` frames spread
+// evenly over it. GPU memory grows with the frame count: measured on an RTX 6000 Ada, 24 frames of a small object took
+// 21 GB and 11 min; 31 frames of a large one 27 min. 4DAnything's README gives about 24 GB for 32 frames and 48 GB for
+// 50. Max (48 frames) is offered only on a GPU with that much memory free (gb).
 const A4D_PRESETS = {
   fast: { label: 'Fast', frames: 24, minutes: 12, weights: [0.18, 0.8] },
-  best: { label: 'Best', frames: 32, minutes: 16, weights: [0.18, 0.8] },
+  best: { label: 'Best', frames: 32, minutes: 25, weights: [0.18, 0.8] },
+  max: { label: 'Max', frames: 48, minutes: 45, weights: [0.12, 0.86], gb: 44 },
 };
+// Presets that need a large GPU: available when the card has `gb` GB in total; usable now when that much is free.
+function presetStatus(p) {
+  if (!p.gb) return { available: true, reason: null };
+  const g = gpuMemory();
+  if (!g) return { available: false, reason: 'No NVIDIA GPU found (nvidia-smi).' };
+  const total = g.totalMB / 1024, free = (g.totalMB - g.usedMB) / 1024;
+  if (total < p.gb + 2) return { available: false, reason: `Needs a GPU with about ${p.gb} GB of memory (this one has ${Math.round(total)} GB).` };
+  if (free < p.gb && !active) return { available: false, busy: true,
+    reason: `Needs about ${p.gb} GB of free GPU memory; ${Math.round(free)} GB are free. Close the program holding the rest (ComfyUI keeps models loaded).` };
+  return { available: true, reason: null };
+}
 // service = the docker compose service (also the container name prefix); model = the file that marks a finished job.
 const PIPELINES = {
   '4danyone': { label: '4DAnyone', what: 'One person, whole body', service: 'fdanyone', profile: null, script: 'pipeline.sh',
@@ -78,7 +92,8 @@ function a4dStatus() {
 const pipelineStatus = (id) => (id === '4danything' ? a4dStatus() : { available: true, reason: null });
 function pipelinesInfo() {
   return Object.fromEntries(Object.entries(PIPELINES).map(([id, p]) => [id, { label: p.label, what: p.what, steps: p.steps,
-    presets: p.presets, default: id === DEFAULT_PIPELINE, ...pipelineStatus(id) }]));
+    presets: Object.fromEntries(Object.entries(p.presets).map(([k, v]) => [k, { ...v, ...presetStatus(v) }])),
+    default: id === DEFAULT_PIPELINE, ...pipelineStatus(id) }]));
 }
 
 // ---------- job state ----------------------------------------------------------------------------------
@@ -184,6 +199,8 @@ const HINTS = [
     'No person was detected in the clip, so the whole frame was used as the person box. Make sure one person or humanoid is clearly visible, whole body in frame.'],
   [/timestamps contain a gap/,
     'The video has an uneven frame rate (common for generated, edited or screen-recorded clips). Re-encode it to a constant frame rate and upload it again, for example:  ffmpeg -i in.mp4 -vf fps=30 -c:v libx264 -crf 16 out.mp4'],
+  [/(CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|CUDA error: out of memory)[\s\S]*FAILED during: (Reconstructing in 4D|Finding the object)/,
+    'The GPU ran out of memory. 4DAnything needs more memory with more frames and with larger objects: close other programs using the GPU (ComfyUI keeps models loaded) and Retry, or start the clip again with a lower quality (Production uses 32 frames, Preview 24).'],
   [/CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|CUDA error: out of memory/,
     'The GPU ran out of memory. Another program is probably using it (for example ComfyUI keeps models loaded): unload or close it and Retry. The view stage needs about 24-30 GB.'],
   [/at least 4\.1 s is needed/, 'The clip is too short: 4DAnyone needs 121 frames, which is at least 4.1 s at 30 fps.'],
@@ -269,12 +286,13 @@ function pump() {
   j.status = 'running'; j.started = now(); delete j.note; clearFailure(j); save();
   spawnSync('docker', ['rm', '-f', container(j)], { windowsHide: true });           // leftover from an earlier attempt
   const src = j.src ?? `data/source/uploads/${j.file}`;
-  appendLog(j, `attempt started ${j.started} · ${pl.label} · preset ${j.preset} · ${src}`);
+  appendLog(j, `attempt started ${j.started} · ${pl.label} · preset ${j.preset} · ${src}${j.trim ? ` · ${j.trim[0]}-${j.trim[1]} s` : ''}`);
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   // run a private copy: bash reads scripts lazily, so editing a pipeline script must not affect a running job
+  const trim = j.trim ? `TRIM_IN=${Number(j.trim[0])} TRIM_OUT=${Number(j.trim[1])} ` : '';
   const run = pl.service === 'a4d'
-    ? `bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.frames} ${q(j.prompt ?? '')}`
-    : `bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.vpl} ${q(p.pitches)} ${p.steps}`;
+    ? `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.frames} ${q(j.prompt ?? '')}`
+    : `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.vpl} ${q(p.pitches)} ${p.steps}`;
   const cmd = `cp /app/appsrc/${pl.script} /tmp/pipeline.sh && ${run} >> ${q(`/app/data/${j.run}.log`)} 2>&1`;
   const args = ['compose', ...(pl.profile ? ['--profile', pl.profile] : []), 'run', '-d', '-T', '--name', container(j),
     '-v', `${WEB.replace(/\\/g, '/')}:/app/web:ro`, '-v', `${HERE.replace(/\\/g, '/')}:/app/appsrc:ro`,
@@ -427,7 +445,15 @@ function jobChoice(url) {
   const st = pipelineStatus(id);
   if (!st.available) return { error: `${PIPELINES[id].label}: ${st.reason}` };
   const preset = PIPELINES[id].presets[url.searchParams.get('preset')] ? url.searchParams.get('preset') : 'fast';
+  const ps = presetStatus(PIPELINES[id].presets[preset]);
+  if (!ps.available && !ps.busy) return { error: `${PIPELINES[id].label} ${PIPELINES[id].presets[preset].label}: ${ps.reason}` };
   const fields = { preset };
+  // optional trim, in seconds of the source clip: [trimIn, trimOut)
+  const tin = Number(url.searchParams.get('trimIn')), tout = Number(url.searchParams.get('trimOut'));
+  if (url.searchParams.has('trimIn') || url.searchParams.has('trimOut')) {
+    if (!(Number.isFinite(tin) && Number.isFinite(tout) && tin >= 0 && tout > tin + 0.2 && tout < 36000)) return { error: 'Invalid trim range.' };
+    fields.trim = [Math.round(tin * 1000) / 1000, Math.round(tout * 1000) / 1000];
+  }
   if (id !== DEFAULT_PIPELINE) fields.pipeline = id;
   const prompt = String(url.searchParams.get('prompt') ?? '').replace(/[^\p{L}\p{N} ,.'-]/gu, '').trim().slice(0, 60);
   if (id === '4danything' && prompt) fields.prompt = prompt;
@@ -476,7 +502,7 @@ http.createServer(async (req, res) => {
       const d = diagnose(j);
       const failed = j.status === 'failed';
       return json(res, 200, { id: j.id, run: j.run, status: j.status, title: displayName(j), preset: j.preset,
-        pipeline: j.pipeline ?? DEFAULT_PIPELINE, prompt: j.prompt ?? null,
+        pipeline: j.pipeline ?? DEFAULT_PIPELINE, prompt: j.prompt ?? null, trim: j.trim ?? null,
         created: j.created ?? null, started: j.started ?? null, failedAt: j.failedAt ?? null,
         summary: failed ? ((j.errorStage ? j.error : null) ?? d.summary) : null, stage: failed ? (j.errorStage ?? d.stage) : progress(j).stage,
         hint: failed ? (j.errorHint ?? d.hint) : null, exitCode: j.exitCode ?? null, traceback: d.traceback, errorLine: d.errorLine,

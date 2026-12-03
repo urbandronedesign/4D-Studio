@@ -7,7 +7,11 @@
    - at each frame time exactly one record per Gaussian is visible, at that frame's position (within quantisation);
    - projecting the exported positions with the exported camera of frame t gives the same pixels as projecting
      4DAnything's own placement of the object in camera t (layout, then K);
-   - opacity stays within 2 % while a record is visible.
+   - opacity stays within 2 % while a record is visible;
+3. Exports the same clip in the track layout (S4D3, the default), reads it back as the player does, and checks that
+   every visible Gaussian is kept, positions match each frame within u16 quantisation, and the covariance the player
+   builds (frame rotation x object-space rotation x scale) equals the one of the per-frame Gaussians;
+4. Checks that selection.json frame times (uneven spacing) reach both layouts.
 """
 from __future__ import annotations
 
@@ -84,6 +88,24 @@ def read_s4d(path: Path):
                "v": r["v"].astype(float), "sig": r["sig"].astype(float), "op": r["op"] / 255}
 
 
+def read_track(path: Path):
+    b = path.read_bytes()
+    assert b[:4] == b"S4D3", b[:4]
+    hl = struct.unpack("<I", b[4:8])[0]
+    h = json.loads(b[8:8 + hl])
+    n, F, o = h["count"], h["frames"], 8 + hl
+    st = np.frombuffer(b, ex.STATIC, n, o); o += n * 16
+    pos, rot = [], []
+    p = np.zeros((n, 3), np.int64); q = np.zeros((n, 4), np.int64)
+    for _ in range(F):                                   # undo the per-frame differences and byte planes
+        planes = np.frombuffer(b, np.uint8, n * 6, o).reshape(3, 2, n).astype(np.int64); o += n * 6
+        p = (p + (planes[:, 0] | (planes[:, 1] << 8)).T) & 0xFFFF
+        q = (q + np.frombuffer(b, np.uint8, n * 4, o).reshape(4, n).T.astype(np.int64)) & 0xFF; o += n * 4
+        pos.append(p.copy()); rot.append(np.where(q >= 128, q - 256, q))
+    assert o == len(b), (o, len(b))
+    return h, st, pos, rot
+
+
 def project(K, w2c, x):
     c = x @ w2c[:3, :3].T + w2c[:3, 3]
     return (c[:, :2] / c[:, 2:3]) * [K[0][0], K[1][1]] + [K[0][2], K[1][2]]
@@ -101,9 +123,10 @@ def main():
     clip = root / "clip"
     layout, K = make_clip(clip)
     frames, cameras, _ = ex.load_clip(clip)
-    r, n, total = ex.build_records(frames, FPS, 0.02, 10**9)
-    out = root / "model_sh0.s4d"
-    ex.write_s4d(out, r, F, FPS, cameras, {"test": True})
+    times = ex.clip_times(clip, F, FPS)
+    r, n, total = ex.build_records(frames, times, 0.02, 10**9)
+    out = root / "model_records.s4d"
+    ex.write_s4d(out, r, times, cameras, {"test": True})
     h, d = read_s4d(out)
     fails = 0
 
@@ -142,6 +165,51 @@ def main():
           f"two records per Gaussian only in the overlaps ({100 * (counts == 2 * n).mean():.2f} % of the time)")
     check(abs(h["times"][1] - (F - 1 + ex.DELTA) / FPS) < 1e-9 and h["frames"] == F and h["fps"] == FPS, "header times, frames, fps")
     check(h.get("sync_sort") is True, "header asks the player to draw at the sorted time (sync_sort)")
+
+    # ---- track layout ----
+    tframes, tcams, _ = ex.load_clip(clip, object_space=True)
+    tout = root / "model_sh0.s4d"
+    th, tn = ex.write_track(tout, tframes, times, tcams, 0.02, {"test": True})
+    hh, st, pos, rot = read_track(tout)
+    check(tn == N - 20 and hh["count"] == tn, f"track: every visible Gaussian kept ({tn})")
+    check(tout.stat().st_size == 8 + len(json.dumps(hh, separators=(",", ":")).encode()) + (-len(json.dumps(hh, separators=(",", ":")).encode()) % 4)
+          + tn * 16 + F * tn * 10, "track: file size = header + 16 B per Gaussian + 10 B per Gaussian per frame")
+    lo, hi = np.array(hh["bbox"][0]), np.array(hh["bbox"][1])
+    qtol = float((hi - lo).max()) / 65535 * 0.51 + 1e-9
+    for t in range(F):
+        world = lo + pos[t] / 65535 * (hi - lo)
+        e = np.abs(world - frames[t]["xyz"][keep_idx]).max()
+        check(e <= qtol, f"track frame {t}: positions within u16 quantisation ({e:.1e} <= {qtol:.1e})")
+        # covariance as the player builds it: (ks Rw) R(q_obj) diag(s), against the per-frame world Gaussians
+        xf = hh["frame_xf"][t]
+        Rg = ex.quat_to_matrix(np.array(xf[:4])) * xf[4]
+        q = rot[t].astype(float) / 127
+        M = Rg[None] @ ex.quat_to_matrix(q) * np.exp(st["ls"].astype(float))[:, None, :]
+        cov_track = M @ np.swapaxes(M, 1, 2)
+        Mw = ex.quat_to_matrix(frames[t]["quat"][keep_idx]) * frames[t]["scale"][keep_idx][:, None, :]
+        cov_world = Mw @ np.swapaxes(Mw, 1, 2)
+        rel = np.abs(cov_track - cov_world).max() / np.abs(cov_world).max()
+        check(rel < 0.03, f"track frame {t}: covariance matches the per-frame Gaussians (max relative error {rel:.3f})")
+    check(hh["key_times"] == [round(float(x), 6) for x in times] and hh["frames"] == F, "track: header key_times, frames")
+
+    # ---- uneven frame times from selection.json ----
+    sel = [0.0, 0.1, 0.25, 0.3, 0.5, 0.55][:F] + [0.6 + 0.1 * k for k in range(max(0, F - 6))]
+    (clip / "selection.json").write_text(json.dumps({"times": sel}))
+    t2 = ex.clip_times(clip, F, FPS)
+    check(np.allclose(t2, sel), "selection.json times are read")
+    r2, _, _ = ex.build_records(frames, t2, 0.02, 10**9)
+    ex.write_s4d(root / "uneven.s4d", r2, t2, cameras, {})
+    h2, d2 = read_s4d(root / "uneven.s4d")
+    ok = True
+    for t in range(F):
+        dtn = (t2[min(t + 1, F - 1)] - t2[max(t, 1) - 1 if t == F - 1 else t])
+        tt = t2[t] + ex.DELTA * dtn
+        x = (tt - d2["t0"]) / np.maximum(d2["sig"], 1e-9)
+        vis = np.exp(-0.5 * x * x) >= ex.MARGINAL
+        p = d2["mu"][vis] + d2["v"][vis] * (tt - d2["t0"][vis])[:, None]
+        ok &= vis.sum() == n and np.abs(np.sort(p, 0) - np.sort(frames[t]["xyz"][keep_idx], 0)).max() < tol * 3
+    check(bool(ok), "uneven times: each frame shows exactly one record per Gaussian, at its position")
+    (clip / "selection.json").unlink()
     print(f"\n{'all checks passed' if not fails else f'{fails} check(s) failed'} · model: {out}")
     sys.exit(1 if fails else 0)
 

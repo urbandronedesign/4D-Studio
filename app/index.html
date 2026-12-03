@@ -152,6 +152,22 @@ dialog::backdrop { background: rgba(5,5,7,.68); backdrop-filter: blur(4px); }
 .new-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; }
 .media { position: relative; border-radius: 12px; overflow: hidden; background: #000; aspect-ratio: 4 / 5; max-height: 62vh; }
 .media video { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* trim: two range thumbs over one rail; ticks mark the frames 4DAnything will use */
+.trim { margin-top: 10px; }
+.trim-track { position: relative; height: 30px; cursor: pointer; }
+.trim-track .rail { position: absolute; left: 7px; right: 7px; top: 13px; height: 4px; border-radius: 2px; background: var(--surface-3); }
+.trim-track .sel { position: absolute; top: 11px; height: 8px; border-radius: 4px; background: var(--accent-soft); border: 1px solid rgba(255,184,107,.5); }
+.trim-track .head { position: absolute; top: 5px; width: 2px; height: 20px; margin-left: -1px; background: var(--fg); border-radius: 1px; pointer-events: none; }
+.trim-track .tick { position: absolute; top: 22px; width: 1px; height: 6px; background: var(--accent); pointer-events: none; }
+.trim-track input[type=range] { position: absolute; inset: 0; width: 100%; height: 30px; margin: 0; background: none; pointer-events: none;
+  -webkit-appearance: none; appearance: none; }
+.trim-track input[type=range]::-webkit-slider-runnable-track { background: transparent; }
+.trim-track input[type=range]::-webkit-slider-thumb { pointer-events: auto; -webkit-appearance: none; width: 14px; height: 24px; border-radius: 4px;
+  background: var(--fg); border: 2px solid var(--accent); cursor: ew-resize; }
+.trim-track input[type=range]::-moz-range-thumb { pointer-events: auto; width: 10px; height: 20px; border-radius: 4px; background: var(--fg);
+  border: 2px solid var(--accent); cursor: ew-resize; }
+.trim-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+.trim-row .spacer { flex: 1; }
 .field { display: grid; gap: 6px; margin-bottom: 16px; font-size: 13px; color: var(--fg-2); }
 .field input { height: 38px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--fg); font: inherit; }
 .field input:focus { outline: none; border-color: var(--accent); }
@@ -314,7 +330,18 @@ pre.code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 <dialog id="newDlg" aria-labelledby="newTitle">
   <div class="dlg-head"><h2 id="newTitle">New capture</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
   <div class="dlg-body new-grid">
-    <div class="media"><video id="pv" controls muted loop playsinline></video></div>
+    <div>
+      <div class="media"><video id="pv" controls muted loop playsinline></video></div>
+      <div class="trim" id="trim" hidden>
+        <div class="trim-track" id="trimTrack"><div class="rail"></div><div class="sel" id="trimSel"></div><div id="trimTicks"></div><div class="head" id="trimHead"></div>
+          <input type="range" id="trimIn" min="0" max="1000" step="any" value="0" aria-label="Start of the part to use">
+          <input type="range" id="trimOut" min="0" max="1000" step="any" value="1000" aria-label="End of the part to use"></div>
+        <div class="trim-row"><button class="btn ghost sm" id="setIn" title="Start the capture at the current frame">Set start</button>
+          <button class="btn ghost sm" id="setOut" title="End the capture at the current frame">Set end</button>
+          <button class="btn ghost sm" id="trimReset" hidden>Whole clip</button></div>
+        <div class="trim-row" id="trimText" style="padding:2px 10px 0"></div>
+      </div>
+    </div>
     <div>
       <label class="field">Name<input id="nameIn" maxlength="80" autocomplete="off"></label>
       <fieldset class="qual" id="pipeField">
@@ -322,16 +349,18 @@ pre.code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
         <label><input type="radio" name="pipeline" value="4danyone" checked><b>4DAnyone</b><span class="time">people</span>
           <small>One person, whole body in frame. Generates views all around them, then fits a 4D model.</small></label>
         <label id="a4dOpt"><input type="radio" name="pipeline" value="4danything"><b>4DAnything</b><span class="time">objects · experimental</span>
-          <small id="a4dNote">Any single object (an animal, a prop, a vehicle) in one pass, from up to 32 frames spread over the clip. The object only, without its background.</small></label>
+          <small id="a4dNote">Any single object (an animal, a prop, a vehicle) in one pass, from 24 to 48 frames spread over the clip or the part you keep. The object only, without its background.</small></label>
       </fieldset>
       <label class="field" id="promptField" hidden>Object, optional
         <input id="promptIn" maxlength="60" autocomplete="off" placeholder="dog, red car… empty = the most visible object"></label>
-      <fieldset class="qual">
+      <fieldset class="qual" id="qualField">
         <legend>Quality</legend>
         <label><input type="radio" name="preset" value="fast" checked><b>Preview</b><span class="time" id="fastTime">≈ 45 min</span>
           <small id="fastNote">12 camera views, 20k training steps. Good for checking a clip.</small></label>
         <label><input type="radio" name="preset" value="best"><b>Production</b><span class="time" id="bestTime">≈ 3 h</span>
           <small id="bestNote">48 views on 3 rings, 100k steps. The sharpest result.</small></label>
+        <label id="maxOpt" hidden><input type="radio" name="preset" value="max"><b>Max</b><span class="time" id="maxTime">≈ 45 min</span>
+          <small id="maxNote">48 frames: the smoothest motion. Needs about 44 GB of free GPU memory.</small></label>
       </fieldset>
       <ul class="checks" id="checks"></ul>
       <div class="uploadbar" id="ubar" hidden><i></i></div>
@@ -449,7 +478,7 @@ function openNew(c) {
   chosen = c;
   $('pv').src = c.url;
   $('nameIn').value = c.name;
-  vidMeta = null;
+  vidMeta = null; fpsEst = null; $('trim').hidden = true;
   syncPipeline();
   $('checks').innerHTML = `<li>${icon('film')}Reading the video…</li>`;
   $('startBtn').disabled = true;
@@ -476,36 +505,133 @@ function syncPipeline() {
   if (radio.disabled && radio.checked) document.querySelector('input[name=pipeline][value="4danyone"]').checked = true;
   const id = pipelineChosen(), p = info[id]?.presets;
   $('promptField').hidden = id !== '4danything';
+  $('maxOpt').hidden = !p?.max;
+  if (!p?.max && document.querySelector('input[name=preset][value=max]').checked) document.querySelector('input[name=preset][value=fast]').checked = true;
   if (id === '4danything') {
-    $('fastTime').textContent = `≈ ${p?.fast?.minutes ?? 12} min`; $('bestTime').textContent = `≈ ${p?.best?.minutes ?? 16} min`;
+    $('fastTime').textContent = `≈ ${p?.fast?.minutes ?? 12} min`; $('bestTime').textContent = `≈ ${p?.best?.minutes ?? 25} min`;
     $('fastNote').textContent = `${p?.fast?.frames ?? 24} frames spread over the clip. Good for checking that the right object is followed.`;
     $('bestNote').textContent = `${p?.best?.frames ?? 32} frames: smoother motion; needs about 24 GB of GPU memory.`;
+    if (p?.max) {
+      const mx = p.max, radio = document.querySelector('input[name=preset][value=max]');
+      $('maxTime').textContent = `≈ ${mx.minutes} min`;
+      $('maxNote').textContent = `${mx.frames} frames: the smoothest motion. Needs about ${mx.gb} GB of free GPU memory.`;
+      const off = !mx.available && !mx.busy;      // busy = the GPU is big enough but memory is in use now: allowed, with a warning
+      radio.disabled = off; $('maxOpt').classList.toggle('off', off); $('maxOpt').title = mx.reason ?? '';
+      if (off && radio.checked) document.querySelector('input[name=preset][value=best]').checked = true;
+    }
   } else {
     $('fastTime').textContent = '≈ 45 min'; $('bestTime').textContent = '≈ 3 h';
     $('fastNote').textContent = '12 camera views, 20k training steps. Good for checking a clip.';
     $('bestNote').textContent = '48 views on 3 rings, 100k steps. The sharpest result.';
   }
-  if (vidMeta) showChecks();
+  if (vidMeta) syncTrim();
 }
 $('pipeField').addEventListener('change', syncPipeline);
+$('qualField').addEventListener('change', () => { if (vidMeta) syncTrim(); });
 $('pv').addEventListener('loadedmetadata', (e) => {
   const v = e.target;
   vidMeta = { d: v.duration, w: v.videoWidth, h: v.videoHeight };
-  showChecks();
+  trim = { a: 0, b: v.duration };
+  $('trim').hidden = !Number.isFinite(v.duration);
+  measureFps();
+  syncTrim();
 });
+
+// ---------- trim and frame count ----------
+// The part of the clip to use ([a, b) seconds), the frame rate measured while the preview plays, and the frames
+// 4DAnything will pick (as app/pipeline_a4d.sh: evenly spaced indices over the trimmed part).
+let trim = { a: 0, b: 0 }, fpsEst = null;
+const MIN_TRIM = 0.4;
+const trimmed = () => vidMeta && (trim.a > 0.01 || trim.b < vidMeta.d - 0.01);
+const fmtT = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+const presetChosen = () => document.querySelector('input[name=preset]:checked')?.value ?? 'fast';
+const framesWanted = () => lastData?.pipelines?.[pipelineChosen()]?.presets?.[presetChosen()]?.frames ?? null;
+function pickedFrames() {            // { span, idx } in source frames, or null while the frame rate is unknown
+  if (!fpsEst || !vidMeta) return null;
+  const i0 = Math.round(trim.a * fpsEst), i1 = Math.max(i0 + 1, Math.round(trim.b * fpsEst)), span = i1 - i0;
+  const used = Math.min(framesWanted() ?? span, span);
+  const idx = used > 1 ? [...new Set(Array.from({ length: used }, (_, k) => Math.round(i0 + k * (span - 1) / (used - 1))))] : [i0];
+  return { span, idx };
+}
+function measureFps() {
+  const v = $('pv');
+  if (!('requestVideoFrameCallback' in v)) return;
+  const want = chosen, dts = [];
+  let last = null;
+  const cb = (now, m) => {
+    if (chosen !== want || fpsEst) return;
+    if (last && m.presentedFrames - last.n === 1) { const dt = m.mediaTime - last.t; if (dt > 0.003 && dt < 0.25) dts.push(dt); }
+    last = { t: m.mediaTime, n: m.presentedFrames };
+    if (dts.length < 15) { v.requestVideoFrameCallback(cb); return; }
+    dts.sort((x, y) => x - y);
+    const f = 1 / dts[dts.length >> 1];
+    fpsEst = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 100, 119.88, 120].find((r) => Math.abs(r - f) / r < 0.02) ?? Math.round(f * 100) / 100;
+    syncTrim();
+  };
+  v.requestVideoFrameCallback(cb);
+}
+function syncTrim() {
+  if (!vidMeta) return;
+  const d = vidMeta.d, pct = (t) => `calc(7px + (100% - 14px) * ${t / d})`;
+  $('trimIn').value = 1000 * trim.a / d; $('trimOut').value = 1000 * trim.b / d;
+  $('trimSel').style.left = pct(trim.a); $('trimSel').style.width = `calc((100% - 14px) * ${(trim.b - trim.a) / d})`;
+  const pk = pipelineChosen() === '4danything' ? pickedFrames() : null;
+  $('trimTicks').innerHTML = pk ? pk.idx.map((i) => `<i class="tick" style="left:${pct(i / fpsEst)}"></i>`).join('') : '';
+  const len = trim.b - trim.a;
+  $('trimText').textContent = `${fmtT(trim.a)} – ${fmtT(trim.b)} · ${len.toFixed(2)} s` +
+    (fpsEst ? ` · ${Math.round(len * fpsEst)} frames at ${fpsEst} fps` : ' · measuring the frame rate…');
+  $('trimReset').hidden = !trimmed();
+  showChecks();
+}
+const trimSet = (a, b) => { trim = { a: Math.max(0, a), b: Math.min(vidMeta.d, b) }; syncTrim(); };
+$('trimIn').addEventListener('input', (e) => { const t = e.target.value / 1000 * vidMeta.d; trimSet(Math.min(t, trim.b - MIN_TRIM), trim.b); $('pv').currentTime = trim.a; });
+$('trimOut').addEventListener('input', (e) => { const t = e.target.value / 1000 * vidMeta.d; trimSet(trim.a, Math.max(t, trim.a + MIN_TRIM)); $('pv').currentTime = Math.max(trim.a, trim.b - 0.04); });
+$('setIn').onclick = () => { trimSet(Math.min($('pv').currentTime, trim.b - MIN_TRIM), trim.b); };
+$('setOut').onclick = () => { trimSet(trim.a, Math.max($('pv').currentTime, trim.a + MIN_TRIM)); };
+$('trimReset').onclick = () => trimSet(0, vidMeta.d);
+$('trimTrack').addEventListener('pointerdown', (e) => {       // click on the rail: seek the preview there
+  if (e.target.tagName === 'INPUT' || !vidMeta) return;
+  const r = $('trimTrack').getBoundingClientRect();
+  $('pv').currentTime = Math.min(1, Math.max(0, (e.clientX - r.left - 7) / (r.width - 14))) * vidMeta.d;
+});
+// the preview loops over the kept part; the playhead is drawn on the rail
+function trimTick() {
+  const v = $('pv');
+  if (vidMeta && $('newDlg').open) {
+    if (!v.paused && trimmed() && v.currentTime >= trim.b) v.currentTime = trim.a;
+    $('trimHead').style.left = `calc(7px + (100% - 14px) * ${v.currentTime / vidMeta.d})`;
+  }
+  requestAnimationFrame(trimTick);
+}
+requestAnimationFrame(trimTick);
+
 function showChecks() {
-  const { d, w, h } = vidMeta;
+  const { w, h } = vidMeta, d = trim.b - trim.a;
   const checks = [];
   if (pipelineChosen() === '4danything') {
-    if (d < 0.5) checks.push(['bad', `Too short: ${d.toFixed(1)} s.`]);
-    else checks.push([d > 6 ? 'warn' : 'ok', `${d.toFixed(1)} s.${d > 6 ? ' Long clip: its frames are spread thin, so motion will be jerky. 1 to 4 s works best.' : ' Up to 32 frames are taken across the whole clip.'}`]);
+    const pk = pickedFrames(), n = framesWanted() ?? 24;
+    if (pk && pk.span < 8) checks.push(['bad', `Too short: ${pk.span} frames. 4DAnything needs at least 8.`]);
+    else if (!pk && d < 0.4) checks.push(['bad', `Too short: ${d.toFixed(1)} s.`]);
+    else {
+      const used = pk ? pk.idx.length : n, perSec = used / d, slow = perSec < 8;
+      const what = pk ? `${used} of ${pk.span} frames used` : `${n} frames used`;
+      const mx = lastData?.pipelines?.['4danything']?.presets?.max;
+      const more = presetChosen() !== 'max' && mx && (mx.available || mx.busy) ? ', or choose Max' : '';
+      checks.push([slow ? 'warn' : 'ok', `${what}, ${perSec.toFixed(1)} per second${slow
+        ? `: fast motion between them will look floaty. Keep ${(n / 8).toFixed(1)} s or less for 8 per second (Set start / Set end)${more}.`
+        : '. Ticks under the video show which frames.'}`]);
+      if (d > n / 4) checks.push(['warn', 'For a long shot, several short captures (2 to 4 s each) give better results than one long one.']);
+    }
+    const ps = lastData?.pipelines?.['4danything']?.presets?.[presetChosen()];
+    if (ps?.busy) checks.push(['warn', ps.reason]);
     const ar = h / w;
     checks.push([ar < 0.5 || ar > 2 ? 'bad' : 'ok', `${w}×${h}${ar < 0.5 || ar > 2 ? ': too wide or too tall (4DAnything needs an aspect ratio between 1:2 and 2:1)' : ''}`]);
     checks.push(['ok', 'One object, clearly visible. Name it above when other things move in the clip']);
   } else {
+    const part = trimmed() ? 'of the part kept' : '';
     if (d < 4.1) checks.push(['bad', `Too short: ${d.toFixed(1)} s. At least 4.1 s is needed.`]);
     else if (d < 5.1) checks.push(['ok', `${d.toFixed(1)} s. Short clip: it may be resampled to 30 fps to get the 121 frames needed.`]);
-    else checks.push([d > 12 ? 'warn' : 'ok', `${d.toFixed(1)} s. The first 121 frames (about 5 s) are used.`]);
+    else checks.push([d > 12 ? 'warn' : 'ok', `${d.toFixed(1)} s. The first 121 frames (about 5 s) ${part} are used${trimmed() ? '' : ': use Set start to choose another moment'}.`]);
     checks.push([Math.min(w, h) >= 720 ? 'ok' : 'warn', `${w}×${h}${Math.min(w, h) < 720 ? ': low resolution, expect a softer result' : ''}`]);
     checks.push(['ok', 'Keep the whole body in frame, feet included, for the best result']);
   }
@@ -515,6 +641,7 @@ function showChecks() {
   $('startBtn').disabled = checks.some(([k]) => k === 'bad');
 }
 $('pv').addEventListener('error', () => {
+  $('trim').hidden = true;
   $('checks').innerHTML = `<li class="bad">${icon('alert')}<span>This browser cannot preview the file. It can still be processed if it is a standard video.</span></li>`;
   $('startBtn').disabled = false;
 });
@@ -532,7 +659,8 @@ $('startBtn').onclick = async () => {
   if (!chosen) return;
   const preset = document.querySelector('input[name=preset]:checked').value;
   const pipeline = pipelineChosen();
-  const extra = `&pipeline=${pipeline}` + (pipeline === '4danything' && $('promptIn').value.trim() ? `&prompt=${encodeURIComponent($('promptIn').value.trim())}` : '');
+  const extra = `&pipeline=${pipeline}` + (pipeline === '4danything' && $('promptIn').value.trim() ? `&prompt=${encodeURIComponent($('promptIn').value.trim())}` : '')
+    + (trimmed() ? `&trimIn=${trim.a.toFixed(3)}&trimOut=${trim.b.toFixed(3)}` : '');
   const title = $('nameIn').value.trim();
   $('startBtn').disabled = true;
   let job, why = '';
@@ -611,6 +739,7 @@ function setFilter(f) {
 }
 $('tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) setFilter(b.dataset.f); };
 const STEPS = ['Tracking', 'Views', '4D fit', 'Packaging'];
+const presetName = (p) => ({ best: 'Production', max: 'Max' }[p] ?? 'Preview');
 const stepsOf = (j) => lastData?.pipelines?.[j.pipeline ?? '4danyone']?.steps ?? STEPS;
 
 let lastData = null;
@@ -686,7 +815,7 @@ async function showDetails(id) {
       queued: 'Queued', cancelled: 'Cancelled', done: 'Ready' }[det.status] ?? det.status)}</span>`,
     det.stage ? `<span class="pill">${failed ? 'During: ' : ''}${esc(det.stage)}</span>` : '',
     det.exitCode != null ? `<span class="pill">Exit code ${esc(det.exitCode)}</span>` : '',
-    `<span class="pill">${det.preset === 'best' ? 'Production' : 'Preview'}</span>`,
+    `<span class="pill">${presetName(det.preset)}</span>`, det.trim ? `<span class="pill">${det.trim[0]}–${det.trim[1]} s</span>` : '',
     det.pipeline === '4danything' ? `<span class="pill">4DAnything${det.prompt ? ` · ${esc(det.prompt)}` : ''}</span>` : '',
     det.started ? `<span class="pill">Started ${esc(when(det.started))}</span>` : '',
     det.failedAt ? `<span class="pill">Failed ${esc(when(det.failedAt))}</span>` : '',
@@ -752,7 +881,7 @@ $('errCopy').onclick = async () => {
 function cardHTML(j) {
   const ready = j.status === 'done', active = j.status === 'running' || j.status === 'queued', failed = !ready && !active;
   const info = j.info;
-  const badges = [j.example ? '<span class="badge accent">Example</span>' : '', !j.example && !j.external ? `<span class="badge">${j.preset === 'best' ? 'Production' : 'Preview'}</span>` : '',
+  const badges = [j.example ? '<span class="badge accent">Example</span>' : '', !j.example && !j.external ? `<span class="badge">${presetName(j.preset)}</span>` : '',
     j.pipeline === '4danything' ? '<span class="badge">4DAnything</span>' : ''].join('');
   let media = '';
   if (j.poster && j.cutout) media = `<img class="cutout" src="${esc(j.poster)}" alt="" loading="lazy"><span class="floor"></span>`;

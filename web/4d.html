@@ -132,7 +132,7 @@
 <aside id="info" class="panel glass" hidden aria-label="Details">
   <h3>Details</h3>
   <dl id="infoList"></dl>
-  <p class="credit">Made with <a href="https://github.com/ant-research/4DAnyone" target="_blank" rel="noopener">4DAnyone</a> ·
+  <p class="credit">Made with <a id="madeWith" href="https://github.com/ant-research/4DAnyone" target="_blank" rel="noopener">4DAnyone</a> ·
     <a href="https://github.com/nerfstudio-project/gsplat" target="_blank" rel="noopener">gsplat</a> ·
     renderer after <a href="https://github.com/antimatter15/splat" target="_blank" rel="noopener">antimatter15/splat</a>.
     Research and personal use only.</p>
@@ -162,8 +162,12 @@
 </div>
 
 <script type="module">
-// Single-file 4D Gaussian player: streams one .s4d model (see export_4d.py) and evaluates every Gaussian at the
-// current time in the vertex shader (position + velocity·dt, temporal opacity, view-dependent SH colour).
+// Single-file 4D Gaussian player: streams one .s4d model and evaluates every Gaussian at the current time in the
+// vertex shader. Two layouts:
+//   S4D1/S4D2 records (export_4d.py, export_a4d.py --format records): position + velocity·dt, temporal opacity,
+//     view-dependent SH colour;
+//   S4D3 track (export_a4d.py): every Gaussian once, plus a position and rotation per Gaussian per frame,
+//     interpolated between frames (texture arrays, one layer per frame), and one object rotation and scale per frame.
 // A worker culls by time and depth-sorts the visible Gaussians; blending is front-to-back.
 const $ = (id) => document.getElementById(id);
 
@@ -210,8 +214,15 @@ const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: t
 if (!gl) fail('WebGL2 is not available in this browser.');
 
 const VS = `#version 300 es
-precision highp float; precision highp int; precision highp usampler2D;
+precision highp float; precision highp int; precision highp usampler2D; precision highp usampler2DArray; precision highp isampler2DArray;
 uniform usampler2D u_data;
+uniform bool u_track;               // S4D3: positions and rotations per frame in u_pos / u_rot (layers = frames)
+uniform usampler2DArray u_pos;      // u16 x 3 in the model's bounding box
+uniform isampler2DArray u_rot;      // i8 x 4, object-space rotation (wxyz)
+uniform int u_f0, u_f1;             // the two frames around the current time, and the weight of the second
+uniform float u_fa;
+uniform vec3 u_lo, u_step;          // dequantisation of u_pos
+uniform mat3 u_R;                   // object -> world rotation x scale at the current time
 uniform mat4 u_view, u_proj;
 uniform vec2 u_focal, u_viewport;
 uniform vec3 u_cam;
@@ -234,20 +245,35 @@ vec3 coef(int j) {
   return vec3(shc(j * 3), shc(j * 3 + 1), shc(j * 3 + 2)) * s;
 }
 
+mat3 quatMat(vec4 q) {   // wxyz, column major
+  float w = q.x, x = q.y, y = q.z, z = q.w;
+  return mat3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y),
+              2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x),
+              2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y));
+}
+
 void main() {
   gl_Position = vec4(0.0, 0.0, 2.0, 1.0);   // culled unless set below
   int row = int(a_index >> 10u), col = int(a_index & 1023u) * u_P;
-  uvec4 T0 = texelFetch(u_data, ivec2(col, row), 0);
-  uvec4 T1 = texelFetch(u_data, ivec2(col + 1, row), 0);
   uvec4 T3 = texelFetch(u_data, ivec2(col + 3, row), 0);
-  float dt = u_time - uintBitsToFloat(T0.w);
-  float x = dt * uintBitsToFloat(T1.w);
   vec4 rgba = vec4(unpackHalf2x16(T3.z), unpackHalf2x16(T3.w));   // base rgb (unclamped), peak opacity
-  float marginal = exp(-0.5 * x * x);
-  float alpha = rgba.a * marginal;
-  if (marginal < u_marginal || alpha < 1.0 / 255.0) return;
-
-  vec3 p = uintBitsToFloat(T0.xyz) + uintBitsToFloat(T1.xyz) * dt;
+  float alpha;
+  vec3 p;
+  ivec3 k0 = ivec3(int(a_index & 1023u), row, u_f0), k1 = ivec3(k0.xy, u_f1);
+  if (u_track) {
+    alpha = rgba.a;
+    if (alpha < 1.0 / 255.0) return;
+    p = u_lo + mix(vec3(texelFetch(u_pos, k0, 0).xyz), vec3(texelFetch(u_pos, k1, 0).xyz), u_fa) * u_step;
+  } else {
+    uvec4 T0 = texelFetch(u_data, ivec2(col, row), 0);
+    uvec4 T1 = texelFetch(u_data, ivec2(col + 1, row), 0);
+    float dt = u_time - uintBitsToFloat(T0.w);
+    float x = dt * uintBitsToFloat(T1.w);
+    float marginal = exp(-0.5 * x * x);
+    alpha = rgba.a * marginal;
+    if (marginal < u_marginal || alpha < 1.0 / 255.0) return;
+    p = uintBitsToFloat(T0.xyz) + uintBitsToFloat(T1.xyz) * dt;
+  }
   vec4 cam = u_view * vec4(p, 1.0);
   if (cam.z > -0.02) return;
   vec4 clip = u_proj * cam;
@@ -255,9 +281,18 @@ void main() {
   if (any(greaterThan(abs(ndc), vec2(1.3)))) return;
 
   uvec4 T2 = texelFetch(u_data, ivec2(col + 2, row), 0);
-  vec4 c = uintBitsToFloat(T2);            // c00 c01 c02 c11
-  vec2 d = uintBitsToFloat(T3.xy);         // c12 c22
-  mat3 Vrk = mat3(c.x, c.y, c.z,  c.y, c.w, d.x,  c.z, d.x, d.y);
+  mat3 Vrk;
+  if (u_track) {             // T2.xyz = object-space scale
+    vec4 q0 = vec4(texelFetch(u_rot, k0, 0)), q1 = vec4(texelFetch(u_rot, k1, 0));
+    if (dot(q0, q1) < 0.0) q1 = -q1;
+    vec3 s = uintBitsToFloat(T2.xyz);
+    mat3 M = u_R * quatMat(normalize(mix(q0, q1, u_fa))) * mat3(s.x, 0.0, 0.0, 0.0, s.y, 0.0, 0.0, 0.0, s.z);
+    Vrk = M * transpose(M);
+  } else {
+    vec4 c = uintBitsToFloat(T2);            // c00 c01 c02 c11
+    vec2 d = uintBitsToFloat(T3.xy);         // c12 c22
+    Vrk = mat3(c.x, c.y, c.z,  c.y, c.w, d.x,  c.z, d.x, d.y);
+  }
   float tz = -cam.z;
   mat3 J = mat3(u_focal.x / tz, 0.0, 0.0,
                 0.0, u_focal.y / tz, 0.0,
@@ -321,9 +356,11 @@ gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, comp
 gl.linkProgram(prog);
 if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) fail(gl.getProgramInfoLog(prog));
 gl.useProgram(prog);
-const U = Object.fromEntries(['u_data', 'u_view', 'u_proj', 'u_focal', 'u_viewport', 'u_cam', 'u_time', 'u_shScale', 'u_P', 'u_shDeg', 'u_marginal', 'u_legacy']
+const U = Object.fromEntries(['u_data', 'u_view', 'u_proj', 'u_focal', 'u_viewport', 'u_cam', 'u_time', 'u_shScale', 'u_P', 'u_shDeg', 'u_marginal', 'u_legacy',
+  'u_track', 'u_pos', 'u_rot', 'u_f0', 'u_f1', 'u_fa', 'u_lo', 'u_step', 'u_R']
   .map((n) => [n, gl.getUniformLocation(prog, n)]));
 gl.uniform1i(U.u_legacy, params.has('legacy') ? 1 : 0);
+gl.uniform1i(U.u_data, 0); gl.uniform1i(U.u_pos, 1); gl.uniform1i(U.u_rot, 2);   // samplers of different types need their own units
 
 const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
 const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad);
@@ -356,6 +393,8 @@ function f2h(v) {
 }
 let L = null;
 let H = null, P = 4, decoded = 0, readyTime = -Infinity, tex = null, rowBuf, rowF;
+let TRACK = false, framesLoaded = 0, posTex = null, rotTex = null, trackRows = 0;   // S4D3
+const complete = () => !!H && decoded >= H.count && (!TRACK || framesLoaded >= H.frames);
 let received = 0, totalBytes = 0, tStart = performance.now();
 const worker = new Worker('4d-worker.js');
 
@@ -367,6 +406,24 @@ function setupModel(header) {
   tex = gl.createTexture(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, width, rows);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  TRACK = H.format === 's4d/track';
+  gl.uniform1i(U.u_track, TRACK ? 1 : 0);
+  if (TRACK) {
+    if (H.frames > gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)) fail(`Too many frames for this GPU (${H.frames})`);
+    trackRows = rows;
+    const arr = (unit, fmt) => {
+      const t = gl.createTexture(); gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, fmt, G, rows, H.frames);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      return t;
+    };
+    posTex = arr(gl.TEXTURE1, gl.RGB16UI); rotTex = arr(gl.TEXTURE2, gl.RGBA8I);
+    gl.activeTexture(gl.TEXTURE0);
+    const [lo, hi] = H.bbox;
+    gl.uniform3f(U.u_lo, lo[0], lo[1], lo[2]);
+    gl.uniform3f(U.u_step, (hi[0] - lo[0]) / 65535, (hi[1] - lo[1]) / 65535, (hi[2] - lo[2]) / 65535);
+    worker.postMessage({ type: 'track', n: H.count, lo, hi, keyTimes: H.key_times });
+  }
   rowBuf = new Uint32Array(width * 4); rowF = new Float32Array(rowBuf.buffer);
   const sc = H.sh_scales?.length ? H.sh_scales : [H.sh_scale, H.sh_scale, H.sh_scale];
   gl.uniform1i(U.u_data, 0); gl.uniform1i(U.u_P, P); gl.uniform1i(U.u_shDeg, H.sh_degree);
@@ -379,8 +436,58 @@ function setupModel(header) {
   const qBytes = enc.quat === 'i16' ? 8 : 4;
   L = { quat16: enc.quat === 'i16', colorF16: enc.color === 'f16', color: 22 + qBytes, sh: 22 + qBytes + (enc.color === 'f16' ? 8 : 4) };
   if (!list?.title) $('title').textContent = list?.run ?? '4D capture';
-  $('subtitle').textContent = `${(H.frames / H.fps).toFixed(1)} s · ${H.fps} fps · ${Math.round(H.count / 1e3)}k splats`;
+  if (H.source?.pipeline === '4danything') { $('madeWith').textContent = '4DAnything'; $('madeWith').href = 'https://github.com/nathalie000/4DAnything'; }
+  $('subtitle').textContent = `${(H.frames / H.fps).toFixed(1)} s · ${+H.fps.toFixed(1)} fps · ${Math.round(H.count / 1e3)}k splats`;
   setupCamera();
+}
+
+// S4D3: decode Gaussians [r0, r1) of the static block (log scale f16 x 3, colour f16 x 3, opacity u8, 3 pad bytes).
+function decodeStatic(dv, base, r0, r1) {
+  const n = r1 - r0, op = new Float32Array(n);
+  rowBuf.fill(0);
+  for (let k = 0; k < n; k++) {
+    const o = base + k * 16, q = k * P * 4;
+    rowF[q + 8] = Math.exp(H2F[dv.getUint16(o, true)]); rowF[q + 9] = Math.exp(H2F[dv.getUint16(o + 2, true)]); rowF[q + 10] = Math.exp(H2F[dv.getUint16(o + 4, true)]);
+    const a = dv.getUint8(o + 12) / 255;
+    rowBuf[q + 14] = dv.getUint16(o + 6, true) | (dv.getUint16(o + 8, true) << 16);
+    rowBuf[q + 15] = dv.getUint16(o + 10, true) | (f2h(a) << 16);
+    op[k] = a;
+  }
+  const row = Math.floor(r0 / G), col = (r0 % G) * P;
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, col, row, n * P, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, rowBuf, 0);
+  worker.postMessage({ type: 'static', op }, [op.buffer]);
+  decoded = r1;
+}
+// S4D3: frame f -> layer f of the two texture arrays. Positions (u16 x 3) and rotations (i8 x 4) are stored as the change
+// from the previous frame, axis by axis, positions as a low-byte plane then a high-byte plane (see export_a4d.py).
+// The typed arrays wrap like the exporter's modulo arithmetic.
+let prevPos = null, prevRot = null;
+function decodeFrame(buf, base, f) {
+  const n = H.count, cells = trackRows * G;
+  const pos = new Uint16Array(cells * 3), rot = new Int8Array(cells * 4);
+  const b = new Uint8Array(buf.buffer, buf.byteOffset + base, n * 10);
+  if (!prevPos) { prevPos = new Uint16Array(n * 3); prevRot = new Int8Array(n * 4); }
+  for (let a = 0; a < 3; a++) {
+    const lo = a * 2 * n, hi = lo + n;
+    for (let i = 0; i < n; i++) pos[i * 3 + a] = prevPos[i * 3 + a] + (b[lo + i] | (b[hi + i] << 8));
+  }
+  for (let c = 0; c < 4; c++) {
+    const o = n * 6 + c * n;
+    for (let i = 0; i < n; i++) rot[i * 4 + c] = prevRot[i * 4 + c] + b[o + i];
+  }
+  prevPos.set(pos.subarray(0, n * 3)); prevRot.set(rot.subarray(0, n * 4));
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, posTex);
+  gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, f, G, trackRows, 1, gl.RGB_INTEGER, gl.UNSIGNED_SHORT, pos);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D_ARRAY, rotTex);
+  gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, f, G, trackRows, 1, gl.RGBA_INTEGER, gl.BYTE, rot);
+  gl.activeTexture(gl.TEXTURE0);
+  const p = pos.slice(0, n * 3);
+  worker.postMessage({ type: 'frame', f, pos: p }, [p.buffer]);
+  framesLoaded = f + 1;
+  // playable up to the last frame that has arrived (between frames, the next one is needed too)
+  readyTime = framesLoaded >= H.frames ? Infinity : H.key_times[f];
+  dirty = true;
 }
 
 // Decode records [r0, r1) (all inside one texture row) from `dv` at byte offset `base`, upload, and hand to the sorter.
@@ -427,7 +534,7 @@ function decode(dv, base, r0, r1) {
     t0[k] = t; inv[k] = iv; op[k] = opa;
   }
   const row = Math.floor(r0 / G), col = (r0 % G) * P;
-  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texSubImage2D(gl.TEXTURE_2D, 0, col, row, n * P, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, rowBuf, 0);
   worker.postMessage({ type: 'append', mu, v, t0, inv, op }, [mu.buffer, v.buffer, t0.buffer, inv.buffer, op.buffer]);
   decoded = r1;
@@ -449,17 +556,29 @@ async function stream(url) {
     if (value) { ensure(len + value.length); buf.set(value, len); len += value.length; received += value.length; }
     if (dataStart < 0 && len >= 8) {
       const dv = new DataView(buf.buffer);
-      if (!/^S4D[12]$/.test(String.fromCharCode(...buf.subarray(0, 4)))) fail('Not an .s4d file');
+      if (!/^S4D[123]$/.test(String.fromCharCode(...buf.subarray(0, 4)))) fail('Not an .s4d file (or one made for a newer player)');
       const hl = dv.getUint32(4, true);
       if (len >= 8 + hl) {
         const header = JSON.parse(new TextDecoder().decode(buf.subarray(8, 8 + hl)));
         dataStart = 8 + hl;
-        totalBytes = dataStart + header.count * header.stride;
+        totalBytes = dataStart + (header.format === 's4d/track'
+          ? header.bytes.static + header.frames * header.bytes.frame : header.count * header.stride);
         ensure(totalBytes);
         setupModel(header);
       }
     }
-    if (dataStart >= 0) {
+    if (dataStart >= 0 && TRACK) {
+      const dv = new DataView(buf.buffer);
+      while (decoded < H.count) {
+        const rowEnd = Math.min(H.count, (Math.floor(decoded / G) + 1) * G);
+        if (dataStart + rowEnd * 16 > len) break;
+        decodeStatic(dv, dataStart + decoded * 16, decoded, rowEnd);
+      }
+      const f0 = dataStart + H.bytes.static;
+      while (decoded >= H.count && framesLoaded < H.frames && f0 + (framesLoaded + 1) * H.bytes.frame <= len) {
+        decodeFrame(buf, f0 + framesLoaded * H.bytes.frame, framesLoaded);
+      }
+    } else if (dataStart >= 0) {
       const avail = Math.floor((len - dataStart) / H.stride);
       const dv = new DataView(buf.buffer);
       // decode whole texture rows (or the final partial one)
@@ -472,7 +591,7 @@ async function stream(url) {
     updateStats();
     if (done) break;
   }
-  if (!H || decoded < H.count) fail('Download ended early');
+  if (!complete()) fail('Download ended early');
 }
 
 // ---------- camera -------------------------------------------------------------------------------------
@@ -534,7 +653,41 @@ canvas.addEventListener('wheel', (e) => { e.preventDefault(); orbit.dist = Math.
 // ---------- playback -----------------------------------------------------------------------------------
 let time = 0, playing = true, loop = true, buffering = true, speed = 1;
 const T0 = () => H.times[0], T1 = () => H.times[1];
-const frameOf = (t) => Math.round((t - T0()) * H.fps);
+// Frame times: header.key_times when the frames are not evenly spaced (export_a4d.py), else times[0] + f / fps.
+// A records model shows frame f slightly after its key time (export_a4d.py DELTA), where exactly one record is visible.
+const keyTime = (f) => {
+  const kt = H.key_times;
+  if (!kt) return T0() + f / H.fps;
+  if (TRACK || kt.length < 2) return kt[f];
+  return kt[f] + 0.01 * (f < kt.length - 1 ? kt[f + 1] - kt[f] : kt[f] - kt[f - 1]);
+};
+const frameOf = (t) => {
+  if (!H.key_times) return Math.round((t - T0()) * H.fps);
+  let best = 0;
+  H.key_times.forEach((k, f) => { if (Math.abs(keyTime(f) - t) < Math.abs(keyTime(best) - t)) best = f; });
+  return best;
+};
+// S4D3: the two frames around time t (clamped to the frames that have arrived) and the weight of the second.
+function trackAt(t) {
+  const kt = H.key_times, last = Math.max(0, framesLoaded - 1);
+  let f = 0;
+  while (f < kt.length - 2 && kt[f + 1] <= t) f++;
+  let f1 = Math.min(f + 1, kt.length - 1);
+  let a = f1 > f ? Math.min(1, Math.max(0, (t - kt[f]) / (kt[f1] - kt[f]))) : 0;
+  if (f1 > last) { f = Math.min(f, last); f1 = f; a = 0; }
+  return [f, f1, a];
+}
+// Object -> world rotation x scale at time t: nlerp of the two frames' rotations, lerp of their scales (column major).
+function trackR(f0, f1, a) {
+  const x0 = H.frame_xf[f0], x1 = H.frame_xf[f1];
+  const sg = x0[0] * x1[0] + x0[1] * x1[1] + x0[2] * x1[2] + x0[3] * x1[3] < 0 ? -1 : 1;
+  let [w, x, y, z] = [0, 1, 2, 3].map((i) => x0[i] * (1 - a) + sg * x1[i] * a);
+  const l = Math.hypot(w, x, y, z) || 1; w /= l; x /= l; y /= l; z /= l;
+  const s = x0[4] * (1 - a) + x1[4] * a;
+  return new Float32Array([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y),
+    2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x),
+    2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)].map((v) => v * s));
+}
 function setPlaying(p) {
   playing = p;
   $('play').innerHTML = `<svg class="i"><use href="#i-${p ? 'pause' : 'play'}"/></svg>`;
@@ -566,7 +719,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'ArrowRight' || e.code === 'ArrowLeft') {
     e.preventDefault(); setPlaying(false);
     const f = Math.min(H.frames - 1, Math.max(0, frameOf(time) + (e.code === 'ArrowRight' ? 1 : -1)));
-    time = T0() + f / H.fps; dirty = true;
+    time = keyTime(f); dirty = true;
   } else if (e.code === 'KeyR') reframe();
   else if (e.code === 'KeyL') setLoop(!loop);
   else if (/^Digit[1-4]$/.test(e.code)) setSpeed(SPEEDS[Number(e.code.slice(5)) - 1]);
@@ -599,6 +752,11 @@ function draw(view, proj, fx, fy, w, h, e, t) {
   gl.uniformMatrix4fv(U.u_proj, false, proj);
   gl.uniform2f(U.u_focal, fx, fy); gl.uniform2f(U.u_viewport, w, h);
   gl.uniform3f(U.u_cam, e[0], e[1], e[2]); gl.uniform1f(U.u_time, t);
+  if (TRACK) {
+    const [f0, f1, a] = trackAt(t);
+    gl.uniform1i(U.u_f0, f0); gl.uniform1i(U.u_f1, f1); gl.uniform1f(U.u_fa, a);
+    gl.uniformMatrix3fv(U.u_R, false, trackR(f0, f1, a));
+  }
   if (drawCount) gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 4, drawCount);
 }
 
@@ -607,7 +765,7 @@ const EVAL = params.has('eval');
 let evalJob = null;
 if (EVAL) {
   window.evalRender = (name, frame) => new Promise((resolve, reject) => {
-    if (!H || decoded < H.count) return reject(new Error('model not loaded'));
+    if (!complete()) return reject(new Error('model not loaded'));
     const c = H.cameras.find((x) => x.name === name);
     if (!c) return reject(new Error(`no camera ${name}`));
     const [W, Hh] = [c.width, c.height], K = c.K, M = c.w2c, n = 0.05, f = 100;
@@ -618,11 +776,11 @@ if (EVAL) {
       1 - 2 * K[0][2] / W, 2 * K[1][2] / Hh - 1, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]);
     const R = M, t = [M[0][3], M[1][3], M[2][3]];
     const eye = [0, 1, 2].map((i) => -(R[0][i] * t[0] + R[1][i] * t[1] + R[2][i] * t[2]));
-    const time = H.times[0] + frame / H.fps;
+    const time = keyTime(frame);
     evalJob = { id: ++sortId, view, proj, fx: K[0][0], fy: K[1][1], w: W, h: Hh, eye, time, resolve };
     worker.postMessage({ type: 'sort', view, time, id: evalJob.id });
   });
-  window.evalReady = () => !!H && decoded >= H.count;
+  window.evalReady = () => complete();
 }
 
 function updateStats() {
@@ -639,9 +797,9 @@ function updateStats() {
   const ready = readyTime === Infinity ? 1 : Math.max(0, Math.min(1, (readyTime - T0()) / (T1() - T0())));
   $('buf').style.width = `${ready * 100}%`;
   if (!$('info').hidden) {
-    const rows = [['Duration', `${(H.frames / H.fps).toFixed(2)} s`], ['Frames', `${H.frames} at ${H.fps} fps`],
+    const rows = [['Duration', `${(H.frames / H.fps).toFixed(2)} s`], ['Frames', `${H.frames} at ${+H.fps.toFixed(2)} fps`],
       ['Splats', H.count.toLocaleString()], ['Colour detail', `SH degree ${H.sh_degree}`],
-      ['Download', decoded < H.count ? `${mb(received)} / ${mb(totalBytes)} MB · ${(received / 1048576 / secs).toFixed(1)} MB/s` : `${mb(totalBytes)} MB`],
+      ['Download', !complete() ? `${mb(received)} / ${mb(totalBytes)} MB · ${(received / 1048576 / secs).toFixed(1)} MB/s` : `${mb(totalBytes)} MB`],
       ['Visible now', `${Math.round(drawCount / 1000)}k`], ['Sort time', `${sortMs.toFixed(0)} ms`]];
     $('infoList').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
   }

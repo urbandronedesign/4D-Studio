@@ -4,22 +4,29 @@
     precompute/cameras.npz   intrinsics (F,3,3) in pixels, cam_c2w (F,4,4) OpenCV camera-to-world, image_size (W,H)
     precompute/scene.npz     VGGT-Omega depth (F,h,w), used for the scale (optional: pointmaps.npz otherwise)
     recon/layout.json        per frame: object -> camera rotation (wxyz), translation, scale
-    recon/object/NNNN.npz    the deformed Gaussians of frame N, in object space (same count every frame)
+    recon/object/NNNN.npz    the deformed Gaussians of frame N, in object space (same Gaussians every frame: only
+                             their positions and rotations change; scale, colour and opacity stay the same)
+    selection.json           optional, written by app/pipeline_a4d.sh: the source time of each frame (seconds)
 
-The player renders Gaussians that move linearly in time (position(t) = mu + v * (t - t0)) and fade with
-exp(-0.5 ((t - t0) / sigma_t)^2), hidden below header.marginal_threshold. One record per Gaussian and per pair of
-consecutive frames reproduces the per-frame motion exactly: the record sits at the midpoint of the two frames, moves
-from the first position to the second during that frame interval, and is hidden outside it (marginal threshold 0.98,
-so opacity stays within 2 % of its value while it is visible). The player needs no change.
-Frame i is shown at i / fps + DELTA (1 % of a frame later), so that each frame time falls inside exactly one interval;
-the last interval is stretched by 2 DELTA to hold the last frame. Consecutive intervals overlap by 0.4 % of a frame,
-where the same splat is drawn twice at the same place, rather than leave a gap where nothing would be drawn.
+Two layouts (--format):
+  track (default, "S4D3")  every Gaussian once (scale, colour, opacity), then for each frame its position (u16 x 3 in
+                           the model's bounding box) and object-space rotation (i8 x 4), plus one object rotation and
+                           scale per frame in the header. The player interpolates between frames. Nothing is dropped:
+                           10 bytes per Gaussian per frame, stored as the change from the previous frame and split into
+                           byte planes, which halves the gzipped download (see write_track).
+  records ("S4D2")         the player's generic format, Gaussians that move linearly in time (position(t) = mu + v (t - t0))
+                           and fade with exp(-0.5 ((t - t0) / sigma_t)^2), hidden below header.marginal_threshold. One
+                           record per Gaussian and per pair of consecutive frames reproduces the per-frame motion: the
+                           record moves from the first position to the second during that interval and is hidden
+                           outside it (marginal threshold 0.98, so opacity stays within 2 %). Frame i is shown at
+                           t_i + DELTA (1 % of the interval later), so each frame time falls inside exactly one interval;
+                           consecutive intervals overlap by 0.2 % per side rather than leave a gap. 38 bytes per Gaussian
+                           per frame, so --max-records keeps only the most visible Gaussians of a large object.
 
 World: frame 0's camera (as 4DAnything's scene videos), converted from OpenCV to Y up, scaled so the median scene
 depth is 2 units. Colour: SH band 0 only (4DAnything has no higher bands).
 
-Usage: python export_a4d.py --clip <clip folder> --out model_sh0.s4d --fps 12 [--max-records 2000000]
-The default cap keeps the file within the size of the larger 4DAnyone models (about 70 MB, 2 M records).
+Usage: python export_a4d.py --clip <clip folder> --out model_sh0.s4d --fps 12 [--format track|records]
 Only numpy is needed.
 """
 from __future__ import annotations
@@ -103,8 +110,21 @@ def scene_scale(pre: Path):
     return 2.0 / float(np.median(d)) if d.size else 1.0
 
 
-def load_clip(clip: Path):
-    """Per-frame Gaussians in the player's world, plus the cameras. Returns (frames, cameras, size)."""
+def clip_times(clip: Path, frames_n: int, fps: float):
+    """Time of each frame in seconds from the first: selection.json when the pipeline wrote one, else i / fps."""
+    sel = clip / "selection.json"
+    if sel.exists():
+        t = np.asarray(json.loads(sel.read_text())["times"], np.float64)
+        if len(t) == frames_n and np.all(np.diff(t) > 0):
+            return t - t[0]
+        print(f"warning: {sel} does not match the {frames_n} reconstructed frames; using {fps} fps")
+    return np.arange(frames_n) / fps
+
+
+def load_clip(clip: Path, object_space: bool = False):
+    """Per-frame Gaussians in the player's world, plus the cameras. Returns (frames, cameras, size).
+    Each frame also carries "Rw" (object -> world rotation) and "ks" (object -> world scale); with object_space the
+    frame also keeps the Gaussians' object-space rotations ("qobj") and scales ("sobj")."""
     pre, rec = clip / "precompute", clip / "recon"
     lay = json.loads((rec / "layout.json").read_text())["layout"]
     cams = np.load(pre / "cameras.npz")
@@ -125,8 +145,12 @@ def load_clip(clip: Path):
         M = w2c0 @ c2w[t]                                    # camera t -> camera 0 (OpenCV)
         Rw = YUP @ M[:3, :3] @ A                             # object -> world rotation
         tw = k * (YUP @ (M[:3, :3] @ b + M[:3, 3]))
-        frames.append({"xyz": (k * s) * g["xyz"] @ Rw.T + tw, "scale": (k * s) * g["scale"],
-                       "quat": qmul(matrix_to_quat(Rw)[None], g["quat"]), "base": g["base"], "opacity": g["opacity"]})
+        fr = {"xyz": (k * s) * g["xyz"] @ Rw.T + tw, "base": g["base"], "opacity": g["opacity"], "Rw": Rw, "ks": k * s}
+        if object_space:
+            fr.update(qobj=g["quat"], sobj=g["scale"])
+        else:
+            fr.update(scale=(k * s) * g["scale"], quat=qmul(matrix_to_quat(Rw)[None], g["quat"]))
+        frames.append(fr)
         cw = np.eye(4)                                       # camera t in the world, OpenCV camera axes
         cw[:3, :3] = YUP @ M[:3, :3]
         cw[:3, 3] = k * (YUP @ M[:3, 3])
@@ -137,8 +161,8 @@ def load_clip(clip: Path):
     return frames, cameras, (W, H)
 
 
-def build_records(frames, fps, min_opacity, max_records):
-    """One record per kept Gaussian and per frame interval (one per Gaussian for a single frame)."""
+def build_records(frames, times, min_opacity, max_records):
+    """One record per kept Gaussian and per frame interval (one per Gaussian for a single frame). times: seconds."""
     F = len(frames)
     op_all = np.stack([fr["opacity"] for fr in frames])                     # (F, N)
     keep = np.flatnonzero(op_all.max(0) > min_opacity)
@@ -154,11 +178,12 @@ def build_records(frames, fps, min_opacity, max_records):
         xa, xb = a["xyz"][keep], b["xyz"][keep]
         qa, qb = a["quat"][keep], b["quat"][keep]
         qb = np.where((qa * qb).sum(-1, keepdims=True) < 0, -qb, qb)        # same hemisphere, then nlerp
-        v = (xb - xa) * fps if F > 1 else np.zeros_like(xa)
-        start = (i - OVERLAP) / fps                                         # interval [start, end] of this record
-        end = (i + 1 + OVERLAP + (2 * DELTA if i == segs - 1 else 0)) / fps if F > 1 else 0.0
+        dt = times[i + 1] - times[i] if F > 1 else 1.0
+        v = (xb - xa) / dt if F > 1 else np.zeros_like(xa)
+        start = times[i] - OVERLAP * dt                                     # interval [start, end] of this record
+        end = times[i + 1] + (OVERLAP + (2 * DELTA if i == segs - 1 else 0)) * dt if F > 1 else 0.0
         t0 = (start + end) / 2
-        out["mu"].append(xa + v * (t0 - i / fps))
+        out["mu"].append(xa + v * (t0 - times[i]))
         out["v"].append(v)
         out["t0"].append(np.full(n, t0))
         out["sig"].append(np.full(n, (end - start) / 2 / root if F > 1 else 6e4))
@@ -172,9 +197,27 @@ def build_records(frames, fps, min_opacity, max_records):
     return r, n, len(frames[0]["xyz"])
 
 
-def write_s4d(path: Path, r, frames_n, fps, cameras, source):
+def framing(points, opacity, cameras):
+    """Centre, radius and home view of a model from its (solid) points: a 40 degree lens looking from where the clip
+    was filmed (frame 0's camera direction), far enough back to see the object's whole path. Not frame 0's camera
+    itself: a telephoto shot (the kangaroo example is about 10 degrees) aimed where the clip starts would crop the
+    object as soon as it moves. The exact cameras stay in header.cameras for ?eval renders."""
+    solid = opacity > 0.5 if (opacity > 0.5).any() else np.ones(len(points), bool)
+    plo, phi = np.percentile(points[solid], 1, 0), np.percentile(points[solid], 99, 0)
+    center = (plo + phi) / 2
+    radius = float(max(np.max(phi - plo) / 2, 1e-3))
+    cam = cameras[0]
+    c2w = np.linalg.inv(np.asarray(cam["w2c"]))
+    forward = c2w[:3, 2] / np.linalg.norm(c2w[:3, 2])                  # OpenCV camera: +z looks forward
+    eye = center - forward * radius / math.tan(math.radians(HOME_FOV) / 2) * 1.1
+    return {"center": center.tolist(), "radius": radius, "up": [0, 1, 0],
+            "home": {"eye": eye.tolist(), "target": center.tolist(), "fov_y": HOME_FOV, "name": cam["name"]}}
+
+
+def write_s4d(path: Path, r, times, cameras, source):
     """Write records in the S4D2 layout (i16 quaternion, f16 colour, no SH bands), sorted by start time."""
-    n = len(r["t0"])
+    n, frames_n = len(r["t0"]), len(times)
+    fps = (frames_n - 1) / float(times[-1] - times[0]) if frames_n > 1 else 1.0
     half = r["sig"] * math.sqrt(2 * math.log(1 / MARGINAL)) if frames_n > 1 else np.zeros(n)
     t_start = r["t0"] - half
     order = np.argsort(t_start, kind="stable")
@@ -196,19 +239,6 @@ def write_s4d(path: Path, r, frames_n, fps, cameras, source):
     out["dc"] = r["base"]
     out["op"] = np.round(np.clip(r["op"], 0, 1) * 255)
 
-    solid = r["op"] > 0.5 if (r["op"] > 0.5).any() else np.ones(n, bool)
-    plo, phi = np.percentile(mu[solid], 1, 0), np.percentile(mu[solid], 99, 0)
-    center = (plo + phi) / 2
-    radius = float(max(np.max(phi - plo) / 2, 1e-3))
-    # Home view: a 40 degree lens looking from where the clip was filmed (frame 0's camera direction), far enough back to
-    # see the object's whole path. Not frame 0's camera itself: a telephoto shot (the kangaroo example is about 10
-    # degrees) aimed where the clip starts would crop the object as soon as it moves. The exact cameras stay in
-    # header.cameras for ?eval renders.
-    cam = cameras[0]
-    c2w = np.linalg.inv(np.asarray(cam["w2c"]))
-    fov_y = HOME_FOV
-    forward = c2w[:3, 2] / np.linalg.norm(c2w[:3, 2])                  # OpenCV camera: +z looks forward
-    eye = center - forward * radius / math.tan(math.radians(fov_y) / 2) * 1.1
     progress = []
     step = max(1, n // 256)
     for c in list(range(step, n, step)) + [n]:
@@ -216,40 +246,105 @@ def write_s4d(path: Path, r, frames_n, fps, cameras, source):
     header = {
         "format": "s4d/2", "count": int(n), "stride": int(rec.itemsize), "sh_degree": 0, "sh_scale": 0.0, "sh_scales": [],
         "enc": {"quat": "i16", "color": "f16"}, "marginal_threshold": MARGINAL if frames_n > 1 else 0.0,
-        "cameras": cameras, "fps": fps, "frames": frames_n,
-        "times": [DELTA / fps, (frames_n - 1 + DELTA) / fps] if frames_n > 1 else [0.0, 0.0],
-        "bbox": [lo.tolist(), hi.tolist()], "trange": [tlo, thi],
-        "center": center.tolist(), "radius": radius, "up": [0, 1, 0],
-        "home": {"eye": eye.tolist(), "target": center.tolist(), "fov_y": fov_y, "name": cam["name"]},
+        "cameras": cameras, "fps": round(fps, 6), "frames": frames_n,
+        "times": [float(times[0] + DELTA * (times[1] - times[0])), float(times[-1] + DELTA * (times[-1] - times[-2]))]
+                 if frames_n > 1 else [0.0, 0.0],
+        "key_times": [round(float(t), 6) for t in times],
+        "bbox": [lo.tolist(), hi.tolist()], "trange": [tlo, thi], **framing(mu, r["op"], cameras),
         "sync_sort": True,                    # each Gaussian lives one frame: the player draws at the sorted time
         "progress": progress, "source": source,
     }
+    write_file(path, b"S4D2", header, [out.tobytes()])
+    return header
+
+
+def write_file(path: Path, magic: bytes, header, blocks):
     hb = json.dumps(header, separators=(",", ":")).encode()
     hb += b" " * (-len(hb) % 4)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as f:
-        f.write(b"S4D2")
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("wb") as f:
+        f.write(magic)
         f.write(np.uint32(len(hb)).tobytes())
         f.write(hb)
-        f.write(out.tobytes())
-    return header
+        for b in blocks:
+            f.write(b)
+    tmp.replace(path)
+
+
+STATIC = np.dtype([("ls", "<f2", 3), ("dc", "<f2", 3), ("op", "u1"), ("pad", "u1", 3)])   # 16 bytes per Gaussian
+
+
+def write_track(path: Path, frames, times, cameras, min_opacity, source):
+    """Write the S4D3 track layout: header, static block (N x 16 bytes), then one 10 N byte block per frame:
+      positions: u16 per axis, quantised in header.bbox; frame 0 as is, later frames as the difference from the previous
+                 frame (mod 2^16); written axis by axis (x, y, z), each as its N low bytes then its N high bytes;
+      rotations: object-space quaternion (wxyz) x 127 as i8; frame 0 as is, later frames as the difference (mod 2^8);
+                 written component by component (w, x, y, z), N bytes each.
+    Small differences make long runs of 0x00 / 0xFF bytes, which gzip compresses well.
+    header.frame_xf[f] = object -> world rotation (wxyz) and scale of frame f."""
+    F = len(frames)
+    op = frames[0]["opacity"]
+    keep = np.flatnonzero(op > min_opacity)
+    n = len(keep)
+    xyz = np.stack([fr["xyz"][keep] for fr in frames])                    # (F, n, 3) world
+    lo, hi = xyz.min((0, 1)), xyz.max((0, 1))
+    span = np.maximum(hi - lo, 1e-9)
+    st = np.zeros(n, STATIC)
+    st["ls"] = np.log(np.maximum(frames[0]["sobj"][keep], 1e-7))
+    st["dc"] = frames[0]["base"][keep]
+    st["op"] = np.round(np.clip(op[keep], 0, 1) * 255)
+    blocks = [st.tobytes()]
+    prev_p = prev_q = None
+    for fr in frames:
+        p = np.clip(np.round((fr["xyz"][keep] - lo) / span * 65535), 0, 65535).astype(np.int64)
+        q = fr["qobj"][keep] / np.linalg.norm(fr["qobj"][keep], axis=1, keepdims=True)
+        q = np.clip(np.round(np.where(q[:, :1] < 0, -q, q) * 127), -127, 127).astype(np.int64)
+        dp = (p - (prev_p if prev_p is not None else 0)) & 0xFFFF
+        dq = (q - (prev_q if prev_q is not None else 0)) & 0xFF
+        prev_p, prev_q = p, q
+        blocks.append(np.stack([dp & 0xFF, dp >> 8], 1).transpose(2, 1, 0).astype(np.uint8).tobytes())   # (axis, lo/hi, n)
+        blocks.append(dq.T.astype(np.uint8).tobytes())                                                     # (component, n)
+    xf = [[*matrix_to_quat(fr["Rw"]).tolist(), float(fr["ks"])] for fr in frames]
+    # streaming: the player can show frame f once frame f + 1 has arrived (it interpolates between them)
+    static_bytes, frame_bytes = n * STATIC.itemsize, n * 10
+    header = {
+        "format": "s4d/track", "count": int(n), "frames": F, "static_stride": STATIC.itemsize, "frame_stride": 10,
+        "sh_degree": 0, "enc": {"pos": "u16 delta, byte planes", "quat": "i8 delta, planar", "color": "f16"},
+        "fps": round((F - 1) / float(times[-1] - times[0]), 6) if F > 1 else 1.0,
+        "times": [float(times[0]), float(times[-1])], "key_times": [round(float(t), 6) for t in times],
+        "bbox": [lo.tolist(), hi.tolist()], "frame_xf": xf, "cameras": cameras,
+        **framing(xyz[:, ::max(1, F * n // 1_000_000)].reshape(-1, 3), np.tile(op[keep][::max(1, F * n // 1_000_000)], F),
+                  cameras), "source": source,
+        "bytes": {"static": static_bytes, "frame": frame_bytes},
+    }
+    write_file(path, b"S4D3", header, blocks)
+    return header, n
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--clip", required=True, type=Path, help="4DAnything clip folder (with precompute/ and recon/)")
     ap.add_argument("--out", required=True, type=Path)
-    ap.add_argument("--fps", type=float, required=True, help="frame rate of the frames 4DAnything used (source fps / stride)")
+    ap.add_argument("--fps", type=float, required=True,
+                    help="frame rate of the frames 4DAnything used (used when the clip has no selection.json)")
+    ap.add_argument("--format", choices=["track", "records"], default="track")
     ap.add_argument("--min-opacity", type=float, default=0.02, help="drop Gaussians never more opaque than this")
     ap.add_argument("--max-records", type=int, default=2_000_000,
-                    help="cap on records (Gaussians x frame intervals); keeps the most visible Gaussians")
+                    help="records format only: cap on records (Gaussians x frame intervals); keeps the most visible")
     a = ap.parse_args()
-    frames, cameras, _ = load_clip(a.clip)
-    r, n, total = build_records(frames, a.fps, a.min_opacity, a.max_records)
-    h = write_s4d(a.out, r, len(frames), a.fps, cameras,
-                  {"pipeline": "4danything", "clip": a.clip.name, "gaussians_total": total, "gaussians_kept": n})
-    print(json.dumps({"out": str(a.out), "frames": len(frames), "fps": a.fps, "gaussians": n, "dropped": total - n,
-                      "records": h["count"], "mb": round(a.out.stat().st_size / 2**20, 2),
+    frames, cameras, _ = load_clip(a.clip, object_space=a.format == "track")
+    times = clip_times(a.clip, len(frames), a.fps)
+    total = len(frames[0]["xyz"])
+    src = {"pipeline": "4danything", "clip": a.clip.name, "gaussians_total": total}
+    if a.format == "track":
+        h, n = write_track(a.out, frames, times, cameras, a.min_opacity, {**src})
+        h["source"]["gaussians_kept"] = n
+    else:
+        r, n, _ = build_records(frames, times, a.min_opacity, a.max_records)
+        h = write_s4d(a.out, r, times, cameras, {**src, "gaussians_kept": n})
+    print(json.dumps({"out": str(a.out), "format": a.format, "frames": len(frames), "fps": h["fps"], "gaussians": n,
+                      "dropped": total - n, "mb": round(a.out.stat().st_size / 2**20, 2),
                       "radius": round(h["radius"], 3), "center": np.round(h["center"], 3).tolist()}, indent=1))
 
 
