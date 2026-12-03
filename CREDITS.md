@@ -18,5 +18,11 @@ This project assembles open work by others. Their licences apply to their parts;
 | [PlayCanvas engine](https://github.com/playcanvas/engine) and [splat-transform](https://github.com/playcanvas/splat-transform) | Per-frame SOG player and SH reduction | MIT |
 | [LichtFeld Studio](https://github.com/MrNeRF/LichtFeld-Studio) | Per-frame 3DGS training and SOG export | GPL-3.0 |
 | [Pexels](https://www.pexels.com/license/) | Example videos (free to use and modify) | Pexels licence |
+| [4DAnything](https://github.com/nathalie000/4DAnything) (CMU) · optional | Any single object: video → per-frame Gaussians | MIT (code) |
+| [SAM 3D Objects](https://huggingface.co/facebook/sam-3d-objects) and the [4DAnything weights](https://huggingface.co/ncc2/4DAnything) · optional | 4DAnything backbone and decoder | SAM License (gated) |
+| [VGGT-Omega](https://huggingface.co/facebook/VGGT-Omega) · optional | 4DAnything depth and cameras | **FAIR Noncommercial Research** (gated) |
+| [SAM 2.1](https://huggingface.co/facebook/sam2.1-hiera-large), [Grounding-DINO](https://huggingface.co/IDEA-Research/grounding-dino-base), BiRefNet via [rembg](https://github.com/danielgatis/rembg) · optional | 4DAnything object masks | Apache-2.0, Apache-2.0, MIT |
+| [PAD3R](https://github.com/pad3r/pad3r-public), [TRELLIS](https://github.com/microsoft/TRELLIS), [MoGe](https://github.com/microsoft/MoGe) · optional | used inside 4DAnything | see repositories |
 
 Because of the CC BY-NC-SA, GVHMR and SMPL-X terms, the whole pipeline is for **research and personal use only**.
+The optional 4DAnything pipeline adds VGGT-Omega's non-commercial terms: the same rule applies to its results.

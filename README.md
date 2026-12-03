@@ -11,6 +11,8 @@ video ──► 4DAnyone (12–48 synthetic views) ──► 4DGS fit (20k–100
 
 It is a small local app (Node, no dependencies) around [4DAnyone](https://github.com/ant-research/4DAnyone), which runs in Docker,
 plus a custom WebGL2 player that evaluates the whole 4D model in the browser.
+An optional second pipeline, [4DAnything](https://github.com/nathalie000/4DAnything), handles **any single object**
+(an animal, a prop, a vehicle) instead of a person: each capture chooses one or the other (section 2b).
 Timings are for an RTX 5090.
 
 > **Licence warning:** several components (Wan2.2 Turbo LoRA: CC BY-NC-SA, GVHMR, SMPL-X) are **non-commercial**.
@@ -99,14 +101,73 @@ When the job is done, **Open** plays the 4D result in the streaming player.
 
 ---
 
+## 2b. Optional: 4DAnything, for any single object
+
+[4DAnything](https://github.com/nathalie000/4DAnything) (CMU, 2026) reconstructs one object from a video in a single forward
+pass, from 24 to 48 frames. It is not related to 4DAnyone and is optional: nothing changes until it is installed, and
+4DAnyone stays the default. Once installed, the New capture dialog offers a **Pipeline** choice for every capture.
+
+| | 4DAnyone (default) | 4DAnything (optional, experimental) |
+|---|---|---|
+| Subject | one person, whole body | any single object, picked automatically or named in the **Object** field |
+| Frames | the first 121 (about 5 s) of the clip or of the part kept | 24 (Preview), 32 (Production) or 48 (Max), evenly spaced over the clip or the part kept |
+| Best clips | 4–10 s | 1–4 s, at least 8 frames used per second; aspect ratio between 1:2 and 2:1 |
+| Result | the person, SH degree 3 and 1 | the object only (no background), SH degree 0, in frame 0's camera, relative scale; every Gaussian, 10 bytes per Gaussian per frame (about 130 MB, 60 MB gzipped, for a large object over 31 frames) |
+| Time and GPU | 45 min to 3 h, about 24 GB | 11 to 27 min for 24 to 32 frames, 21 GB and more (measured below); Max needs about 44 GB free; the first job also compiles gsplat once (+4 min) |
+| Container | `fdanyone` | `a4d` (profile `4danything`, image `4danything:latest`) |
+
+**Install** (on top of a normal setup):
+
+```powershell
+.\setup.ps1 -With4DAnything     # builds the a4d image (36 GB), then downloads 28 GB of weights into <models>\4danything
+```
+
+**Trim:** under the preview, the two handles (or **Set start** / **Set end** at the current frame) keep a part of the clip,
+for either pipeline. The dialog shows its length, its frame count (from the frame rate measured while the preview
+plays) and, for 4DAnything, ticks at the frames that will be used. It warns when they are fewer than 8 per second: the
+player moves each Gaussian in a straight line between frames, so fast motion between sparse frames looks floaty.
+
+Two weight repositories are **gated** on Hugging Face: with the account of your token, accept the terms of
+[facebook/sam-3d-objects](https://huggingface.co/facebook/sam-3d-objects) and [facebook/VGGT-Omega](https://huggingface.co/facebook/VGGT-Omega)
+first. The script asks for the token (or reads `HF_TOKEN`) and passes it to the container without putting it on a command line.
+
+**How it runs:** `[TRIM_IN=<s> TRIM_OUT=<s>] app\pipeline_a4d.sh <video> <run> <frames> [object]` in the `a4d` container
+picks exactly `<frames>` evenly spaced frames of the clip (or of the trimmed part), extracts them with ffmpeg and writes
+their source times to `selection.json`. It then runs 4DAnything's `precompute.py` (object masks with BiRefNet or
+Grounding-DINO + SAM 2.1, depth and cameras with VGGT-Omega) and `infer.py`. Then `web\export_a4d.py` writes the web
+model in the track layout (S4D3, below), timed from `selection.json`, and `app\poster_a4d.py` renders the poster. Retry
+skips the steps already done; a run made before exact frame picking keeps its frames.
+
+**Measured** (2026-12-03, RTX 6000 Ada, 4DAnything's own 2 s kangaroo example: 48 frames at 24 fps, so 24 used):
+
+- object masks, depth and cameras: 1.9 min;
+- reconstruction: 9.1 min;
+- export and poster: about 10 s;
+- peak GPU memory: 21 GB.
+
+SAM 3D Objects gave 152k Gaussians per frame. A larger object (a 31-frame robot clip) gave 455k Gaussians and took
+27 min. The first exporter wrote one record per Gaussian per frame, capped at 2 M records, which kept only 14 % of
+them on that clip. The track layout keeps them all, in about the same download (62 MB gzipped). Rendered in the player
+from the source camera, it matches 4DAnything's own gsplat render at 36 dB PSNR.
+
+**The image:** 4DAnything pins torch 2.6 / CUDA 12.4, which has no kernels for the RTX 5090. `docker\Dockerfile.a4d` keeps
+its code at a fixed commit and re-pins the same packages to torch 2.8 / CUDA 12.8 (xformers 0.0.32.post2, spconv-cu126
+2.3.8, pytorch3d 0.7.9+pt2.8.0cu128). The re-pinned stack is verified on Ada (sm_89, the run above). The image also
+carries Blackwell kernels, but has not been run on an RTX 5090 yet.
+
+**Licences:** 4DAnything's code is MIT; SAM 3D Objects and its 4DAnything fine-tune are under the SAM License; VGGT-Omega
+is FAIR Noncommercial Research. As with 4DAnyone, the result is for research and personal use. See [CREDITS.md](CREDITS.md).
+
+---
+
 ## 3. Repository layout
 
 | Path | What |
 |---|---|
 | `setup.ps1` | one-time setup (above) |
-| `app\` | the app: `server.mjs` (API, job queue, static files), `index.html` (UI), `pipeline.sh`, `poster.py`, `examples.sh`, `examples.json`, `start.ps1` |
-| `web\` | the 4D player (`4d.html`, `4d-worker.js`), the exporter `export_4d.py`, the SOG player (`index.html`), the standalone server `serve.mjs`, helper scripts, `fidelity\` checks |
-| `docker\` | `Dockerfile`, `compose.yaml` (service `fdanyone`), `.env.example`, `config.ps1` (reads `.env` for the PowerShell scripts) |
+| `app\` | the app: `server.mjs` (API, job queue, static files), `index.html` (UI), `pipeline.sh`, `poster.py`, `examples.sh`, `examples.json`, `start.ps1`; for 4DAnything: `pipeline_a4d.sh`, `poster_a4d.py`, `a4d_weights.sh` |
+| `web\` | the 4D player (`4d.html`, `4d-worker.js`), the exporters `export_4d.py` (4DAnyone) and `export_a4d.py` (4DAnything, tested by `test_export_a4d.py`), the SOG player (`index.html`), the standalone server `serve.mjs`, helper scripts, `fidelity\` checks |
+| `docker\` | `Dockerfile`, `Dockerfile.a4d` (optional), `compose.yaml` (services `fdanyone` and, with the `4danything` profile, `a4d`), `.env.example`, `config.ps1` (reads `.env` for the PowerShell scripts) |
 | `lichtfeld\` | optional per-frame 3DGS scripts for LichtFeld Studio |
 | `CREDITS.md` | every borrowed component and its licence |
 
@@ -120,6 +181,7 @@ Data folders for a run called `<run>`:
 | `<data>\source\pexels\`, `<data>\source\uploads\` | example and uploaded videos |
 | `<data>\4danyone\<run>\` | synthetic multi-view videos |
 | `<data>\4dgs\<run>\checkpoints\latest.npz` | the 4DGS model (about 30 MB) |
+| `<data>\4danything\<run>\precompute\`, `recon\` | 4DAnything jobs: frames, masks, cameras; per-frame Gaussians |
 | `<data>\<run>.log` | the job log |
 | `<data>\web\<run>\model_sh{3,1}.s4d(.gz)`, `poster.webp` | streamable 4D models and poster |
 | `<data>\app\jobs.json` | the app's job list |
@@ -236,6 +298,27 @@ URL switches: `?marginal=<x>` overrides the temporal cut, `?legacy` brings back 
 - Record fields: mean (u16 ×3, quantised in the bbox), t0 (u16), velocity (f16 ×3), σt (f16), log-scale (f16 ×3), quaternion (i16 ×4), SH DC colour (f16 ×3, unclamped), opacity (u8), padding, SH bands 1..d (i8 each).
 - Coordinates are 4DAnyone's world: Y up, metres (the exporter multiplies the npz's training units by `space_scale` 0.1).
 - The older `S4D1` layout (i8 quaternion, u8 RGBA) is still readable; `export_4d.py --v1` writes it.
+- `export_a4d.py --format records` writes 4DAnything models in this layout:
+  - one record per Gaussian per frame interval, moving linearly between the two frames;
+  - `marginal_threshold` 0.98, so each record shows only during its interval;
+  - `sync_sort` in the header: the player draws at the time the sort was made for, so a late sort never selects
+    records that have already faded out. 4DAnyone models keep drawing at the current time.
+
+**Track layout (`"S4D3"`, the default of `export_a4d.py`).** For a model whose Gaussians persist and move, as
+4DAnything's do: `"S4D3"` magic, a `u32` header length, a JSON header, then:
+
+- a static block: per Gaussian, log-scale (f16 ×3, object space), colour (f16 ×3), opacity (u8), 3 padding bytes;
+- one block per frame (10 bytes per Gaussian):
+  - positions: u16 ×3, quantised in `bbox`;
+  - object-space rotations: i8 ×4;
+  - frame 0 is stored as is, later frames as the change from the previous frame;
+  - positions are written axis by axis, as a low-byte plane then a high-byte plane, which halves the gzipped size.
+- The header also holds:
+  - `key_times`, the frame times in seconds, which need not be evenly spaced;
+  - `frame_xf`, the object-to-world rotation (wxyz) and scale of each frame;
+  - `bytes`, the static and per-frame block sizes.
+- The player keeps every frame on the GPU (one texture array layer per frame) and interpolates position and rotation
+  between the two frames around the current time. Playback starts once the static block and the first frames arrive.
 
 ### Hosting it online
 
@@ -297,11 +380,22 @@ $env:THROTTLE_MBPS="10"; node serve.mjs <data>\web\<run> 8082                # s
 
 Headless browsers render with software GL, so playback there is slower than in a real browser.
 
+The 4DAnything exporter has its own check, which needs only numpy (no GPU, no Docker):
+
+```powershell
+python web\test_export_a4d.py                      # synthetic clip, both layouts: positions, cameras, covariances, no gaps in time
+python web\test_export_a4d.py --visual --keep out  # also writes out\model_sh0.s4d, a coloured shell to open in the player
+```
+
 ---
 
 ## 8. Known limits and next steps
 
 - The app has **no authentication**: keep it on `127.0.0.1`, or a trusted network / VPN (for example Tailscale) with `-Lan`.
+- 4DAnything: not yet run on an RTX 5090; Max (48 frames) not yet measured. One pass covers at most 48 frames, so a long
+  shot is sampled sparsely: trim it, or make several short captures. Results are only as good as SAM 3D Objects'
+  shape: one object that keeps its shape, whole in frame. An object that changes shape (a transformation) or is cut off
+  by the frame edges comes out blurred.
 - Tested on Windows with an RTX 5090. Linux would need shell equivalents of the PowerShell scripts (the server and pipeline are portable).
 - The 4D player has been tested on desktop browsers; phones have less GPU memory and slower CPUs for the sort.
 - Each new clip needs the GPU pipeline; only playback runs in the browser.

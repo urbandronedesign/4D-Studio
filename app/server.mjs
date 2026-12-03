@@ -1,6 +1,8 @@
 // 4D app server: upload a video, turn it into a streamable 4D Gaussian model, play it. No dependencies.
 //   node server.mjs [port=7870] [host=127.0.0.1]
-// Jobs run one at a time in the fdanyone Docker container (see pipeline.sh) and are kept in <FDA_DATA>/app/jobs.json.
+// Jobs run one at a time in a Docker container and are kept in <FDA_DATA>/app/jobs.json. Each job names its pipeline:
+// 4DAnyone (one person: pipeline.sh in the fdanyone service, the default) or 4DAnything (any single object:
+// pipeline_a4d.sh in the a4d service, optional, see README).
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +20,7 @@ const fromEnvFile = (key) => {
 const DATA_ROOT = process.env.FDA_DATA ?? fromEnvFile('FDA_DATA');
 if (!DATA_ROOT) { console.error('FDA_DATA is not set: run setup.ps1 or create docker/.env (see docker/.env.example)'); process.exit(1); }
 const DATA = path.resolve(DATA_ROOT);
+const MODELS_ROOT = process.env.FDA_MODELS ?? fromEnvFile('FDA_MODELS');     // only to tell whether 4DAnything is installed
 const WEB = path.join(ROOT, 'web');
 const DOCKER = path.join(ROOT, 'docker');
 const UPLOADS = path.join(DATA, 'source', 'uploads');
@@ -28,6 +31,70 @@ const PRESETS = {
   fast: { label: 'Fast', views: 12, vpl: 6, pitches: '[0,30]', steps: 20000, minutes: 45, weights: [0.3, 0.65] },
   best: { label: 'Best', views: 48, vpl: 16, pitches: '[-10,15,35]', steps: 100000, minutes: 190, weights: [0.24, 0.73] },
 };
+// 4DAnything reconstructs the whole clip (or the trimmed part) in one forward pass, from exactly `frames` frames spread
+// evenly over it. GPU memory grows with the frame count: measured on an RTX 6000 Ada, 24 frames of a small object took
+// 21 GB and 11 min; 31 frames of a large one 27 min. 4DAnything's README gives about 24 GB for 32 frames and 48 GB for
+// 50. Max (48 frames) is offered only on a GPU with that much memory free (gb).
+const A4D_PRESETS = {
+  fast: { label: 'Fast', frames: 24, minutes: 12, weights: [0.18, 0.8] },
+  best: { label: 'Best', frames: 32, minutes: 25, weights: [0.18, 0.8] },
+  max: { label: 'Max', frames: 48, minutes: 45, weights: [0.12, 0.86], gb: 44 },
+};
+// Presets that need a large GPU: available when the card has `gb` GB in total; usable now when that much is free.
+function presetStatus(p) {
+  if (!p.gb) return { available: true, reason: null };
+  const g = gpuMemory();
+  if (!g) return { available: false, reason: 'No NVIDIA GPU found (nvidia-smi).' };
+  const total = g.totalMB / 1024, free = (g.totalMB - g.usedMB) / 1024;
+  if (total < p.gb + 2) return { available: false, reason: `Needs a GPU with about ${p.gb} GB of memory (this one has ${Math.round(total)} GB).` };
+  if (free < p.gb && !active) return { available: false, busy: true,
+    reason: `Needs about ${p.gb} GB of free GPU memory; ${Math.round(free)} GB are free. Close the program holding the rest (ComfyUI keeps models loaded).` };
+  return { available: true, reason: null };
+}
+// service = the docker compose service (also the container name prefix); model = the file that marks a finished job.
+const PIPELINES = {
+  '4danyone': { label: '4DAnyone', what: 'One person, whole body', service: 'fdanyone', profile: null, script: 'pipeline.sh',
+    model: 'model_sh3.s4d', presets: PRESETS, steps: ['Tracking', 'Views', '4D fit', 'Packaging'] },
+  '4danything': { label: '4DAnything', what: 'Any single object · experimental', service: 'a4d', profile: '4danything',
+    script: 'pipeline_a4d.sh', model: 'model_sh0.s4d', presets: A4D_PRESETS, steps: ['Object', 'Cameras', '4D', 'Packaging'] },
+};
+const DEFAULT_PIPELINE = '4danyone';
+const pipelineOf = (j) => PIPELINES[j.pipeline] ?? PIPELINES[DEFAULT_PIPELINE];
+const presetOf = (j) => pipelineOf(j).presets[j.preset] ?? pipelineOf(j).presets.fast;
+// 4DAnything is optional: usable once its image is built and its weights are downloaded (setup.ps1 -With4DAnything).
+// The image check runs in the background (docker can take seconds to answer, or hang when Docker Desktop is stopped);
+// callers get the last known answer.
+let a4d = { image: null, docker: true, checking: false, t: 0 };
+function checkA4dImage() {
+  if (a4d.checking || Date.now() - a4d.t < 30000) return;
+  a4d.checking = true;
+  const p = spawn('docker', ['image', 'inspect', '-f', '{{.Id}}', '4danything:latest'], { windowsHide: true });
+  let err = '';
+  p.stderr.on('data', (d) => { err += d; });
+  const done = (code) => {
+    a4d = { image: code === 0, docker: !/error during connect|Cannot connect to the Docker daemon|dockerDesktopLinuxEngine/.test(err),
+      checking: false, t: Date.now() };
+  };
+  p.on('error', () => done(-1));
+  p.on('close', done);
+  setTimeout(() => { if (a4d.checking) { p.kill(); done(-1); } }, 15000);
+}
+function a4dStatus() {
+  checkA4dImage();
+  const ck = MODELS_ROOT ? path.join(path.resolve(MODELS_ROOT), '4danything', 'checkpoints') : null;
+  const weights = Boolean(ck && fs.existsSync(path.join(ck, '4danything', 'decoder.pt')) && fs.existsSync(path.join(ck, 'sam3d_objscale', 'pipeline.yaml')));
+  if (weights && a4d.image) return { available: true, reason: null };
+  if (weights && a4d.image === null) return { available: false, reason: 'Checking the 4DAnything install…' };
+  if (weights && !a4d.docker) return { available: false, reason: 'Docker Desktop is not running.' };
+  const missing = [a4d.image === false && 'image not built', !weights && 'weights missing'].filter(Boolean).join(', ');
+  return { available: false, reason: `Not installed on this computer: run  .\\setup.ps1 -With4DAnything  (${missing}).` };
+}
+const pipelineStatus = (id) => (id === '4danything' ? a4dStatus() : { available: true, reason: null });
+function pipelinesInfo() {
+  return Object.fromEntries(Object.entries(PIPELINES).map(([id, p]) => [id, { label: p.label, what: p.what, steps: p.steps,
+    presets: Object.fromEntries(Object.entries(p.presets).map(([k, v]) => [k, { ...v, ...presetStatus(v) }])),
+    default: id === DEFAULT_PIPELINE, ...pipelineStatus(id) }]));
+}
 
 // ---------- job state ----------------------------------------------------------------------------------
 fs.mkdirSync(UPLOADS, { recursive: true });
@@ -37,7 +104,7 @@ const save = () => fs.writeFileSync(STATE, JSON.stringify(jobs, null, 1));
 const READONLY = process.env.FDA_READONLY === '1';   // test instance: never starts, stops or saves jobs
 // Jobs run in detached containers that write their own log, so the app can restart without touching them.
 // On start-up a running job is re-adopted if its container still exists; otherwise its outcome is read from disk.
-const container = (j) => `fdanyone-${j.run}`;
+const container = (j) => `${pipelineOf(j).service}-${j.run}`;
 function containerState(j) {
   const r = spawnSync('docker', ['inspect', '-f', '{{.State.Status}} {{.State.ExitCode}}', container(j)], { encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) return null;                       // no such container
@@ -45,7 +112,7 @@ function containerState(j) {
   return { status, code: Number(code) };
 }
 const modelReady = (j) => {
-  const f = path.join(DATA, 'web', j.run, 'model_sh3.s4d');
+  const f = path.join(DATA, 'web', j.run, pipelineOf(j).model);
   return fs.existsSync(f) && (!j.started || fs.statSync(f).mtimeMs >= Date.parse(j.started) - 60000);
 };
 let pendingAdopt = READONLY ? [] : jobs.filter((j) => j.status === 'running');
@@ -66,13 +133,28 @@ function tailText(file, bytes = 65536) {
 }
 // Stages shown in the UI: 0 queued, 1 body tracking, 2 views, 3 4D fit, 4 packaging, 5 ready.
 function progress(j) {
-  const r = progressRaw(j);
+  const r = pipelineOf(j).service === 'a4d' ? progressA4d(j) : progressRaw(j);
   const step = j.status === 'done' ? 5 : j.status === 'queued' ? 0
-    : /Packaging/.test(r.stage) ? 4 : /Fitting|4D fit/.test(r.stage) ? 3 : /Generating/.test(r.stage) ? 2 : 1;
+    : /Packaging/.test(r.stage) ? 4 : /Fitting|4D fit|Reconstructing/.test(r.stage) ? 3 : /Generating|depth and cameras/.test(r.stage) ? 2 : 1;
   return { ...r, step };
 }
+// 4DAnything: precompute (object masks, then depth and cameras), one reconstruction pass, export. Read from the log
+// lines its scripts print ([precompute] …, [4danything] …) and the pipeline's own START lines.
+function progressA4d(j) {
+  const [wPre, wRec] = presetOf(j).weights;
+  if (j.status === 'done') return { pct: 100, stage: 'Ready' };
+  if (j.status === 'queued') return { pct: 0, stage: j.note ?? 'Waiting for the GPU' };
+  if (j.status !== 'running') return { pct: j.pct ?? 0, stage: j.error ?? j.status };
+  const log = tailText(logOf(j)).replace(/\x1b\[[0-9;]*m/g, '');
+  if (/START web export/.test(log)) return { pct: 99, stage: 'Packaging for the web' };
+  if (/\[4danything\] done/.test(log)) return { pct: Math.round(100 * (wPre + wRec)), stage: 'Reconstructing in 4D · saving' };
+  if (/START 4danything/.test(log)) return { pct: Math.round(100 * (wPre + wRec * 0.3)), stage: 'Reconstructing in 4D' };
+  if (/\[precompute\] masks/.test(log)) return { pct: Math.round(100 * wPre * 0.6), stage: 'Estimating depth and cameras' };
+  if (/START precompute|\[precompute\]/.test(log)) return { pct: Math.round(100 * wPre * 0.2), stage: 'Finding the object' };
+  return { pct: 1, stage: 'Starting' };
+}
 function progressRaw(j) {
-  const p = PRESETS[j.preset], [wViews, wFit] = p.weights;
+  const p = presetOf(j), [wViews, wFit] = p.weights;
   if (j.status === 'done') return { pct: 100, stage: 'Ready' };
   if (j.status === 'queued') return { pct: 0, stage: j.note ?? 'Waiting for the GPU' };
   if (j.status !== 'running') return { pct: j.pct ?? 0, stage: j.error ?? j.status };
@@ -117,6 +199,8 @@ const HINTS = [
     'No person was detected in the clip, so the whole frame was used as the person box. Make sure one person or humanoid is clearly visible, whole body in frame.'],
   [/timestamps contain a gap/,
     'The video has an uneven frame rate (common for generated, edited or screen-recorded clips). Re-encode it to a constant frame rate and upload it again, for example:  ffmpeg -i in.mp4 -vf fps=30 -c:v libx264 -crf 16 out.mp4'],
+  [/(CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|CUDA error: out of memory)[\s\S]*FAILED during: (Reconstructing in 4D|Finding the object)/,
+    'The GPU ran out of memory. 4DAnything needs more memory with more frames and with larger objects: close other programs using the GPU (ComfyUI keeps models loaded) and Retry, or start the clip again with a lower quality (Production uses 32 frames, Preview 24).'],
   [/CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|CUDA error: out of memory/,
     'The GPU ran out of memory. Another program is probably using it (for example ComfyUI keeps models loaded): unload or close it and Retry. The view stage needs about 24-30 GB.'],
   [/at least 4\.1 s is needed/, 'The clip is too short: 4DAnyone needs 121 frames, which is at least 4.1 s at 30 fps.'],
@@ -126,6 +210,16 @@ const HINTS = [
     'The container cannot see the GPU. Restart Docker Desktop; if that does not help, update the NVIDIA driver.'],
   [/No space left on device/, 'The disk holding the data folder (or Docker\'s disk image) is full. Free some space and Retry.'],
   [/SMPLX_NEUTRAL|body_models.*No such file/, 'The SMPL-X body model is missing. Run  .\\setup.ps1 -SmplxZip <path to models_smplx_v1_1.zip>  and Retry.'],
+  // 4DAnything
+  [/GatedRepoError|Access to model .* is restricted|401 Client Error|Cannot access gated repo|User Access Token .* is expired/,
+    '4DAnything needs two gated Hugging Face models (facebook/sam-3d-objects, facebook/VGGT-Omega). Accept their terms on huggingface.co with the account of your token, check that the token has not expired (huggingface.co/settings/tokens), then run  .\\setup.ps1 -With4DAnything  again.'],
+  [/checkpoints\/(4danything|sam3d_objscale)\/.*(No such file|not found)|No such file or directory: 'checkpoints/,
+    'The 4DAnything weights are missing. Run  .\\setup.ps1 -With4DAnything  and Retry.'],
+  [/no such service: a4d|pull access denied for 4danything|4danything:latest.*not found|No such image: 4danything/,
+    'The 4DAnything image is not built. Run  .\\setup.ps1 -With4DAnything  and Retry.'],
+  [/no object found|empty mask|No object detected|masks are empty/i,
+    '4DAnything found no object to follow. Name it in the Object field (for example "dog"), or use a clip where one object stands out clearly.'],
+  [/clip is too short for 4DAnything/, 'The clip has too few frames: 4DAnything needs at least 8.'],
 ];
 function diagnose(j, exitCode = j.exitCode) {
   const lines = attemptLines(j);
@@ -147,6 +241,7 @@ function diagnose(j, exitCode = j.exitCode) {
   const failed = [...lines].reverse().find((l) => /^FAILED during: /.test(l))?.replace(/^FAILED during: /, '');
   const started = [...lines].reverse().find((l) => / START /.test(l)) ?? '';
   const stage = failed ?? (/web export/.test(started) ? 'Packaging for the web' : /4DGS fit/.test(started) ? '4D fit'
+    : /START 4danything/.test(started) ? 'Reconstructing in 4D' : /START precompute/.test(started) ? 'Finding the object'
     : /Generate \d+ target views/.test(all) ? 'Generating views' : /START inference/.test(started) ? 'Tracking the body'
     : lines.length ? 'Checking the video' : 'Starting');
   return { summary: summary.slice(0, 600), stage, hint, exitCode: exitCode ?? null,
@@ -187,18 +282,21 @@ function pump() {
   if (active || READONLY) return;
   const j = jobs.find((x) => x.status === 'queued');
   if (!j) return;
-  const p = PRESETS[j.preset];
+  const p = presetOf(j), pl = pipelineOf(j);
   j.status = 'running'; j.started = now(); delete j.note; clearFailure(j); save();
   spawnSync('docker', ['rm', '-f', container(j)], { windowsHide: true });           // leftover from an earlier attempt
   const src = j.src ?? `data/source/uploads/${j.file}`;
-  appendLog(j, `attempt started ${j.started} · preset ${j.preset} · ${src}`);
+  appendLog(j, `attempt started ${j.started} · ${pl.label} · preset ${j.preset} · ${src}${j.trim ? ` · ${j.trim[0]}-${j.trim[1]} s` : ''}`);
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
-  // run a private copy: bash reads scripts lazily, so editing pipeline.sh must not affect a running job
-  const cmd = `cp /app/appsrc/pipeline.sh /tmp/pipeline.sh && bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.vpl} ${q(p.pitches)} ${p.steps}`
-    + ` >> ${q(`data/${j.run}.log`)} 2>&1`;
-  const args = ['compose', 'run', '-d', '-T', '--name', container(j),
+  // run a private copy: bash reads scripts lazily, so editing a pipeline script must not affect a running job
+  const trim = j.trim ? `TRIM_IN=${Number(j.trim[0])} TRIM_OUT=${Number(j.trim[1])} ` : '';
+  const run = pl.service === 'a4d'
+    ? `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.frames} ${q(j.prompt ?? '')}`
+    : `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.vpl} ${q(p.pitches)} ${p.steps}`;
+  const cmd = `cp /app/appsrc/${pl.script} /tmp/pipeline.sh && ${run} >> ${q(`/app/data/${j.run}.log`)} 2>&1`;
+  const args = ['compose', ...(pl.profile ? ['--profile', pl.profile] : []), 'run', '-d', '-T', '--name', container(j),
     '-v', `${WEB.replace(/\\/g, '/')}:/app/web:ro`, '-v', `${HERE.replace(/\\/g, '/')}:/app/appsrc:ro`,
-    'fdanyone', 'bash', '-c', cmd];
+    pl.service, 'bash', '-c', cmd];
   const r = spawnSync('docker', args, { cwd: DOCKER, encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) {
     const out = (r.stderr || r.stdout || String(r.error ?? '')).trim();
@@ -301,8 +399,9 @@ function displayName(j) {
 // Model facts from the .s4d header (cached by file mtime): duration, frames, fps, Gaussians, download size.
 const infoCache = new Map();
 function modelInfo(run) {
-  const dir = path.join(DATA, 'web', run), file = path.join(dir, 'model_sh3.s4d');
-  if (!fs.existsSync(file)) return null;
+  const dir = path.join(DATA, 'web', run);
+  const file = ['model_sh3.s4d', 'model_sh0.s4d'].map((f) => path.join(dir, f)).find((f) => fs.existsSync(f));
+  if (!file) return null;
   const key = `${file}:${fs.statSync(file).mtimeMs}`;
   if (infoCache.has(key)) return infoCache.get(key);
   let info = null;
@@ -321,7 +420,7 @@ function modelInfo(run) {
 function eta(j) {
   if (j.status !== 'running' || !j.started) return null;
   const pct = progress(j).pct, mins = (Date.now() - Date.parse(j.started)) / 60000;
-  return pct > 3 ? Math.round(mins / pct * (100 - pct)) : PRESETS[j.preset].minutes;
+  return pct > 3 ? Math.round(mins / pct * (100 - pct)) : presetOf(j).minutes;
 }
 
 // ---------- example input clips (the 4DAnyone Pexels excerpts) ------------------------------------------------
@@ -337,6 +436,28 @@ function examples() {
     return { clip: f, id: base.split(/[-_]/)[0], fullBody: FULL_BODY.has(base.split(/[-_]/)[0]), video: `/media/pexels/${encodeURIComponent(f)}`,
              poster: fs.existsSync(path.join(POSTERS, base + '.jpg')) ? `/examples/${encodeURIComponent(base)}.jpg` : null };
   }).sort((a, b) => Number(b.fullBody) - Number(a.fullBody));
+}
+
+// The pipeline, quality and (4DAnything) object name asked for by /api/start and /api/upload.
+// A job without "pipeline" (every job made before 4DAnything was added) is a 4DAnyone job.
+function jobChoice(url) {
+  const id = PIPELINES[url.searchParams.get('pipeline')] ? url.searchParams.get('pipeline') : DEFAULT_PIPELINE;
+  const st = pipelineStatus(id);
+  if (!st.available) return { error: `${PIPELINES[id].label}: ${st.reason}` };
+  const preset = PIPELINES[id].presets[url.searchParams.get('preset')] ? url.searchParams.get('preset') : 'fast';
+  const ps = presetStatus(PIPELINES[id].presets[preset]);
+  if (!ps.available && !ps.busy) return { error: `${PIPELINES[id].label} ${PIPELINES[id].presets[preset].label}: ${ps.reason}` };
+  const fields = { preset };
+  // optional trim, in seconds of the source clip: [trimIn, trimOut)
+  const tin = Number(url.searchParams.get('trimIn')), tout = Number(url.searchParams.get('trimOut'));
+  if (url.searchParams.has('trimIn') || url.searchParams.has('trimOut')) {
+    if (!(Number.isFinite(tin) && Number.isFinite(tout) && tin >= 0 && tout > tin + 0.2 && tout < 36000)) return { error: 'Invalid trim range.' };
+    fields.trim = [Math.round(tin * 1000) / 1000, Math.round(tout * 1000) / 1000];
+  }
+  if (id !== DEFAULT_PIPELINE) fields.pipeline = id;
+  const prompt = String(url.searchParams.get('prompt') ?? '').replace(/[^\p{L}\p{N} ,.'-]/gu, '').trim().slice(0, 60);
+  if (id === '4danything' && prompt) fields.prompt = prompt;
+  return { fields };
 }
 
 // ---------- HTTP -------------------------------------------------------------------------------------------
@@ -369,7 +490,7 @@ http.createServer(async (req, res) => {
     if (p === '/api/jobs' && req.method === 'GET') {
       const all = library();
       const busy = all.find((j) => j.status === 'running');
-      return json(res, 200, { jobs: all, presets: PRESETS,
+      return json(res, 200, { jobs: all, presets: PRESETS, pipelines: pipelinesInfo(),
         gpu: busy ? { id: busy.id, title: busy.title, pct: busy.pct, stage: busy.stage } : null,
         gpuMem: gpuMemory(), queued: all.filter((j) => j.status === 'queued').length });
     }
@@ -381,6 +502,7 @@ http.createServer(async (req, res) => {
       const d = diagnose(j);
       const failed = j.status === 'failed';
       return json(res, 200, { id: j.id, run: j.run, status: j.status, title: displayName(j), preset: j.preset,
+        pipeline: j.pipeline ?? DEFAULT_PIPELINE, prompt: j.prompt ?? null, trim: j.trim ?? null,
         created: j.created ?? null, started: j.started ?? null, failedAt: j.failedAt ?? null,
         summary: failed ? ((j.errorStage ? j.error : null) ?? d.summary) : null, stage: failed ? (j.errorStage ?? d.stage) : progress(j).stage,
         hint: failed ? (j.errorHint ?? d.hint) : null, exitCode: j.exitCode ?? null, traceback: d.traceback, errorLine: d.errorLine,
@@ -428,20 +550,22 @@ http.createServer(async (req, res) => {
     if (p === '/api/start' && req.method === 'POST') {          // start a job from an example clip (no upload)
       const ex = examples().find((e) => e.clip === url.searchParams.get('clip'));
       if (!ex) return json(res, 404, { error: 'no such example' });
-      const preset = PRESETS[url.searchParams.get('preset')] ? url.searchParams.get('preset') : 'fast';
+      const choice = jobChoice(url);
+      if (choice.error) return json(res, 409, { error: choice.error });
       const id = newId(), run = `ex${ex.id}-${id}`;
-      const job = { id, run, name: `Example ${ex.id}`, src: `data/source/pexels/${ex.clip}`, preset, status: 'queued', created: now() };
+      const job = { id, run, name: `Example ${ex.id}`, src: `data/source/pexels/${ex.clip}`, ...choice.fields, status: 'queued', created: now() };
       jobs.push(job); save(); pump();
       return json(res, 200, { job });
     }
     if (p === '/api/upload' && req.method === 'POST') {
       const name = String(url.searchParams.get('name') ?? 'clip.mp4');
-      const preset = PRESETS[url.searchParams.get('preset')] ? url.searchParams.get('preset') : 'fast';
+      const choice = jobChoice(url);
+      if (choice.error) return json(res, 409, { error: choice.error });
       const ext = (path.extname(name).toLowerCase().match(/^\.(mp4|mov|webm|mkv|avi|m4v)$/) ?? ['.mp4'])[0];
       const id = newId(), run = `${slug(name)}-${id}`, file = `${run}${ext}`;
       const dst = path.join(UPLOADS, file);
       await new Promise((ok, fail) => { const w = fs.createWriteStream(dst); req.pipe(w); w.on('finish', ok); w.on('error', fail); req.on('error', fail); });
-      const job = { id, run, name: name.slice(0, 80), file, preset, status: 'queued', created: now(), bytes: fs.statSync(dst).size };
+      const job = { id, run, name: name.slice(0, 80), file, ...choice.fields, status: 'queued', created: now(), bytes: fs.statSync(dst).size };
       jobs.push(job); save(); pump();
       return json(res, 200, { job });
     }
