@@ -11,6 +11,8 @@ video ──► 4DAnyone (12–48 synthetic views) ──► 4DGS fit (20k–100
 
 It is a small local app (Node, no dependencies) around [4DAnyone](https://github.com/ant-research/4DAnyone), which runs in Docker,
 plus a custom WebGL2 player that evaluates the whole 4D model in the browser.
+An optional second pipeline, [4DAnything](https://github.com/nathalie000/4DAnything), handles **any single object**
+(an animal, a prop, a vehicle) instead of a person: each capture chooses one or the other (section 2b).
 Timings are for an RTX 5090.
 
 > **Licence warning:** several components (Wan2.2 Turbo LoRA: CC BY-NC-SA, GVHMR, SMPL-X) are **non-commercial**.
@@ -99,14 +101,54 @@ When the job is done, **Open** plays the 4D result in the streaming player.
 
 ---
 
+## 2b. Optional: 4DAnything, for any single object
+
+[4DAnything](https://github.com/nathalie000/4DAnything) (CMU, 2026) reconstructs one object from a video in a single forward
+pass, from up to 32 frames. It is not related to 4DAnyone and is optional: nothing changes until it is installed, and
+4DAnyone stays the default. Once installed, the New capture dialog offers a **Pipeline** choice for every capture.
+
+| | 4DAnyone (default) | 4DAnything (optional, experimental) |
+|---|---|---|
+| Subject | one person, whole body | any single object, picked automatically or named in the **Object** field |
+| Frames | the first 121 (about 5 s) | up to 24 (Preview) or 32 (Production), spread over the whole clip |
+| Best clips | 4–10 s | 1–4 s; longer clips play back jerkily; aspect ratio between 1:2 and 2:1 |
+| Result | the person, SH degree 3 and 1 | the object only (no background), SH degree 0, in frame 0's camera, relative scale |
+| Time and GPU | 45 min to 3 h, about 24 GB | estimated 15–25 min, about 24 GB for 32 frames (not measured yet) |
+| Container | `fdanyone` | `a4d` (profile `4danything`, image `4danything:latest`) |
+
+**Install** (on top of a normal setup):
+
+```powershell
+.\setup.ps1 -With4DAnything     # builds the a4d image, then downloads ~35 GB of weights into <models>\4danything
+```
+
+Two weight repositories are **gated** on Hugging Face: with the account of your token, accept the terms of
+[facebook/sam-3d-objects](https://huggingface.co/facebook/sam-3d-objects) and [facebook/VGGT-Omega](https://huggingface.co/facebook/VGGT-Omega)
+first. The script asks for the token (or reads `HF_TOKEN`) and passes it to the container without putting it on a command line.
+
+**How it runs:** `app\pipeline_a4d.sh <video> <run> <frames> [object]` in the `a4d` container runs 4DAnything's
+`precompute.py` (object masks with BiRefNet or Grounding-DINO + SAM 2.1, depth and cameras with VGGT-Omega) and
+`infer.py`, then `web\export_a4d.py` turns the per-frame Gaussians into the same `.s4d` format as 4DAnyone's models, so
+the player is unchanged, and `app\poster_a4d.py` renders the poster. Retry skips the steps already done.
+
+**The image:** 4DAnything pins torch 2.6 / CUDA 12.4, which has no kernels for the RTX 5090. `docker\Dockerfile.a4d` keeps
+its code at a fixed commit and re-pins the same packages to torch 2.8 / CUDA 12.8 (xformers 0.0.32.post2, spconv-cu126
+2.3.8, pytorch3d 0.7.9+pt2.8.0cu128). This re-pin is the part to watch: it is built and tested on the studio's GPUs
+before it is relied on.
+
+**Licences:** 4DAnything's code is MIT; SAM 3D Objects and its 4DAnything fine-tune are under the SAM License; VGGT-Omega
+is FAIR Noncommercial Research. As with 4DAnyone, the result is for research and personal use. See [CREDITS.md](CREDITS.md).
+
+---
+
 ## 3. Repository layout
 
 | Path | What |
 |---|---|
 | `setup.ps1` | one-time setup (above) |
-| `app\` | the app: `server.mjs` (API, job queue, static files), `index.html` (UI), `pipeline.sh`, `poster.py`, `examples.sh`, `examples.json`, `start.ps1` |
-| `web\` | the 4D player (`4d.html`, `4d-worker.js`), the exporter `export_4d.py`, the SOG player (`index.html`), the standalone server `serve.mjs`, helper scripts, `fidelity\` checks |
-| `docker\` | `Dockerfile`, `compose.yaml` (service `fdanyone`), `.env.example`, `config.ps1` (reads `.env` for the PowerShell scripts) |
+| `app\` | the app: `server.mjs` (API, job queue, static files), `index.html` (UI), `pipeline.sh`, `poster.py`, `examples.sh`, `examples.json`, `start.ps1`; for 4DAnything: `pipeline_a4d.sh`, `poster_a4d.py`, `a4d_weights.sh` |
+| `web\` | the 4D player (`4d.html`, `4d-worker.js`), the exporters `export_4d.py` (4DAnyone) and `export_a4d.py` (4DAnything, tested by `test_export_a4d.py`), the SOG player (`index.html`), the standalone server `serve.mjs`, helper scripts, `fidelity\` checks |
+| `docker\` | `Dockerfile`, `Dockerfile.a4d` (optional), `compose.yaml` (services `fdanyone` and, with the `4danything` profile, `a4d`), `.env.example`, `config.ps1` (reads `.env` for the PowerShell scripts) |
 | `lichtfeld\` | optional per-frame 3DGS scripts for LichtFeld Studio |
 | `CREDITS.md` | every borrowed component and its licence |
 
@@ -120,6 +162,7 @@ Data folders for a run called `<run>`:
 | `<data>\source\pexels\`, `<data>\source\uploads\` | example and uploaded videos |
 | `<data>\4danyone\<run>\` | synthetic multi-view videos |
 | `<data>\4dgs\<run>\checkpoints\latest.npz` | the 4DGS model (about 30 MB) |
+| `<data>\4danything\<run>\precompute\`, `recon\` | 4DAnything jobs: frames, masks, cameras; per-frame Gaussians |
 | `<data>\<run>.log` | the job log |
 | `<data>\web\<run>\model_sh{3,1}.s4d(.gz)`, `poster.webp` | streamable 4D models and poster |
 | `<data>\app\jobs.json` | the app's job list |
@@ -297,11 +340,19 @@ $env:THROTTLE_MBPS="10"; node serve.mjs <data>\web\<run> 8082                # s
 
 Headless browsers render with software GL, so playback there is slower than in a real browser.
 
+The 4DAnything exporter has its own check, which needs only numpy (no GPU, no Docker):
+
+```powershell
+python web\test_export_a4d.py                      # synthetic clip: positions, cameras, no gaps in time
+python web\test_export_a4d.py --visual --keep out  # also writes out\model_sh0.s4d, a coloured shell to open in the player
+```
+
 ---
 
 ## 8. Known limits and next steps
 
 - The app has **no authentication**: keep it on `127.0.0.1`, or a trusted network / VPN (for example Tailscale) with `-Lan`.
+- 4DAnything: the re-pinned image and the timings are not yet verified on real clips; very long clips are sampled sparsely.
 - Tested on Windows with an RTX 5090. Linux would need shell equivalents of the PowerShell scripts (the server and pipeline are portable).
 - The 4D player has been tested on desktop browsers; phones have less GPU memory and slower CPUs for the sort.
 - Each new clip needs the GPU pipeline; only playback runs in the browser.

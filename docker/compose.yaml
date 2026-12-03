@@ -23,3 +23,27 @@ services:
     ports:
       - "127.0.0.1:7860:7860"
       - "127.0.0.1:7861:7861"
+
+  # Optional second pipeline: 4DAnything (any single object). Only built and run with the "4danything" profile
+  # (setup.ps1 -With4DAnything); the app runs it with `docker compose --profile 4danything run a4d ...`.
+  a4d:
+    profiles: ["4danything"]
+    image: 4danything:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.a4d
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    shm_size: "16gb"
+    environment:
+      PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+    stdin_open: true
+    tty: true
+    volumes:
+      - ${FDA_MODELS:?set FDA_MODELS in docker/.env}/4danything:/app/models
+      - ${FDA_DATA:?set FDA_DATA in docker/.env}:/app/data

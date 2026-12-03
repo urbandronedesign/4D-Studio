@@ -107,6 +107,7 @@ a.thumb:hover img.cutout { transform: scale(1.04); }
 .badges { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; z-index: 2; }
 .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: rgba(12,12,14,.72); border: 1px solid rgba(255,255,255,.08);
          color: var(--fg-2); backdrop-filter: blur(6px); }
+.qual label.off { opacity: .45; cursor: not-allowed; }
 .badge.accent { color: var(--accent); border-color: rgba(255,184,107,.35); }
 .dur { position: absolute; right: 10px; bottom: 10px; z-index: 2; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px;
        background: rgba(12,12,14,.72); color: var(--fg); font-variant-numeric: tabular-nums; }
@@ -296,6 +297,7 @@ pre.code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 <footer class="credits">
   Built on <a href="https://github.com/ant-research/4DAnyone" target="_blank" rel="noopener">4DAnyone</a> (Ant Research) ·
+  optional <a href="https://github.com/nathalie000/4DAnything" target="_blank" rel="noopener">4DAnything</a> (CMU) ·
   <a href="https://github.com/LogosIntelligenceLab/4d-gaussian-splatting" target="_blank" rel="noopener">4D Gaussian Splatting</a> (Fudan) ·
   <a href="https://github.com/nerfstudio-project/gsplat" target="_blank" rel="noopener">gsplat</a> ·
   <a href="https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B" target="_blank" rel="noopener">Wan2.2</a> +
@@ -315,12 +317,21 @@ pre.code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
     <div class="media"><video id="pv" controls muted loop playsinline></video></div>
     <div>
       <label class="field">Name<input id="nameIn" maxlength="80" autocomplete="off"></label>
+      <fieldset class="qual" id="pipeField">
+        <legend>Pipeline</legend>
+        <label><input type="radio" name="pipeline" value="4danyone" checked><b>4DAnyone</b><span class="time">people</span>
+          <small>One person, whole body in frame. Generates views all around them, then fits a 4D model.</small></label>
+        <label id="a4dOpt"><input type="radio" name="pipeline" value="4danything"><b>4DAnything</b><span class="time">objects · experimental</span>
+          <small id="a4dNote">Any single object (an animal, a prop, a vehicle) in one pass, from up to 32 frames spread over the clip. The object only, without its background.</small></label>
+      </fieldset>
+      <label class="field" id="promptField" hidden>Object, optional
+        <input id="promptIn" maxlength="60" autocomplete="off" placeholder="dog, red car… empty = the most visible object"></label>
       <fieldset class="qual">
         <legend>Quality</legend>
-        <label><input type="radio" name="preset" value="fast" checked><b>Preview</b><span class="time">≈ 45 min</span>
-          <small>12 camera views, 20k training steps. Good for checking a clip.</small></label>
-        <label><input type="radio" name="preset" value="best"><b>Production</b><span class="time">≈ 3 h</span>
-          <small>48 views on 3 rings, 100k steps. The sharpest result.</small></label>
+        <label><input type="radio" name="preset" value="fast" checked><b>Preview</b><span class="time" id="fastTime">≈ 45 min</span>
+          <small id="fastNote">12 camera views, 20k training steps. Good for checking a clip.</small></label>
+        <label><input type="radio" name="preset" value="best"><b>Production</b><span class="time" id="bestTime">≈ 3 h</span>
+          <small id="bestNote">48 views on 3 rings, 100k steps. The sharpest result.</small></label>
       </fieldset>
       <ul class="checks" id="checks"></ul>
       <div class="uploadbar" id="ubar" hidden><i></i></div>
@@ -438,6 +449,8 @@ function openNew(c) {
   chosen = c;
   $('pv').src = c.url;
   $('nameIn').value = c.name;
+  vidMeta = null;
+  syncPipeline();
   $('checks').innerHTML = `<li>${icon('film')}Reading the video…</li>`;
   $('startBtn').disabled = true;
   $('ubar').hidden = true;
@@ -451,19 +464,56 @@ $('newDlg').addEventListener('close', () => {
   chosen = null;
 });
 $('newDlg').addEventListener('cancel', (e) => { if (uploading) e.preventDefault(); });
+// ---------- pipeline choice (4DAnyone by default; 4DAnything when installed) ----------
+let vidMeta = null;   // { d, w, h } of the clip in the dialog
+const pipelineChosen = () => document.querySelector('input[name=pipeline]:checked')?.value ?? '4danyone';
+function syncPipeline() {
+  const info = lastData?.pipelines ?? {}, a4d = info['4danything'];
+  const radio = document.querySelector('input[name=pipeline][value="4danything"]');
+  radio.disabled = !a4d?.available;
+  $('a4dOpt').classList.toggle('off', !a4d?.available);
+  $('a4dOpt').title = a4d?.available ? '' : (a4d?.reason ?? 'Not installed on this computer.');
+  if (radio.disabled && radio.checked) document.querySelector('input[name=pipeline][value="4danyone"]').checked = true;
+  const id = pipelineChosen(), p = info[id]?.presets;
+  $('promptField').hidden = id !== '4danything';
+  if (id === '4danything') {
+    $('fastTime').textContent = `≈ ${p?.fast?.minutes ?? 15} min`; $('bestTime').textContent = `≈ ${p?.best?.minutes ?? 25} min`;
+    $('fastNote').textContent = `${p?.fast?.frames ?? 24} frames spread over the clip. Good for checking that the right object is followed.`;
+    $('bestNote').textContent = `${p?.best?.frames ?? 32} frames: smoother motion; needs about 24 GB of GPU memory.`;
+  } else {
+    $('fastTime').textContent = '≈ 45 min'; $('bestTime').textContent = '≈ 3 h';
+    $('fastNote').textContent = '12 camera views, 20k training steps. Good for checking a clip.';
+    $('bestNote').textContent = '48 views on 3 rings, 100k steps. The sharpest result.';
+  }
+  if (vidMeta) showChecks();
+}
+$('pipeField').addEventListener('change', syncPipeline);
 $('pv').addEventListener('loadedmetadata', (e) => {
-  const v = e.target, d = v.duration, w = v.videoWidth, h = v.videoHeight;
+  const v = e.target;
+  vidMeta = { d: v.duration, w: v.videoWidth, h: v.videoHeight };
+  showChecks();
+});
+function showChecks() {
+  const { d, w, h } = vidMeta;
   const checks = [];
-  if (d < 4.1) checks.push(['bad', `Too short: ${d.toFixed(1)} s. At least 4.1 s is needed.`]);
-  else if (d < 5.1) checks.push(['ok', `${d.toFixed(1)} s. Short clip: it may be resampled to 30 fps to get the 121 frames needed.`]);
-  else checks.push([d > 12 ? 'warn' : 'ok', `${d.toFixed(1)} s. The first 121 frames (about 5 s) are used.`]);
-  checks.push([Math.min(w, h) >= 720 ? 'ok' : 'warn', `${w}×${h}${Math.min(w, h) < 720 ? ': low resolution, expect a softer result' : ''}`]);
-  checks.push(['ok', 'Keep the whole body in frame, feet included, for the best result']);
+  if (pipelineChosen() === '4danything') {
+    if (d < 0.5) checks.push(['bad', `Too short: ${d.toFixed(1)} s.`]);
+    else checks.push([d > 6 ? 'warn' : 'ok', `${d.toFixed(1)} s.${d > 6 ? ' Long clip: its frames are spread thin, so motion will be jerky. 1 to 4 s works best.' : ' Up to 32 frames are taken across the whole clip.'}`]);
+    const ar = h / w;
+    checks.push([ar < 0.5 || ar > 2 ? 'bad' : 'ok', `${w}×${h}${ar < 0.5 || ar > 2 ? ': too wide or too tall (4DAnything needs an aspect ratio between 1:2 and 2:1)' : ''}`]);
+    checks.push(['ok', 'One object, clearly visible. Name it above when other things move in the clip']);
+  } else {
+    if (d < 4.1) checks.push(['bad', `Too short: ${d.toFixed(1)} s. At least 4.1 s is needed.`]);
+    else if (d < 5.1) checks.push(['ok', `${d.toFixed(1)} s. Short clip: it may be resampled to 30 fps to get the 121 frames needed.`]);
+    else checks.push([d > 12 ? 'warn' : 'ok', `${d.toFixed(1)} s. The first 121 frames (about 5 s) are used.`]);
+    checks.push([Math.min(w, h) >= 720 ? 'ok' : 'warn', `${w}×${h}${Math.min(w, h) < 720 ? ': low resolution, expect a softer result' : ''}`]);
+    checks.push(['ok', 'Keep the whole body in frame, feet included, for the best result']);
+  }
   const gw = gpuWarning();
   if (gw) checks.push(['warn', gw]);
   $('checks').innerHTML = checks.map(([k, t]) => `<li class="${k}">${icon(k === 'ok' ? 'check' : 'alert')}<span>${esc(t)}</span></li>`).join('');
   $('startBtn').disabled = checks.some(([k]) => k === 'bad');
-});
+}
 $('pv').addEventListener('error', () => {
   $('checks').innerHTML = `<li class="bad">${icon('alert')}<span>This browser cannot preview the file. It can still be processed if it is a standard video.</span></li>`;
   $('startBtn').disabled = false;
@@ -481,11 +531,13 @@ function chooseExample(clip) {
 $('startBtn').onclick = async () => {
   if (!chosen) return;
   const preset = document.querySelector('input[name=preset]:checked').value;
+  const pipeline = pipelineChosen();
+  const extra = `&pipeline=${pipeline}` + (pipeline === '4danything' && $('promptIn').value.trim() ? `&prompt=${encodeURIComponent($('promptIn').value.trim())}` : '');
   const title = $('nameIn').value.trim();
   $('startBtn').disabled = true;
   let job, why = '';
   if (chosen.kind === 'example') {
-    try { job = (await api(`/api/start?clip=${encodeURIComponent(chosen.clip)}&preset=${preset}`, { method: 'POST' })).job; }
+    try { job = (await api(`/api/start?clip=${encodeURIComponent(chosen.clip)}&preset=${preset}${extra}`, { method: 'POST' })).job; }
     catch (e) { why = e.message; console.error('[4D Studio] could not start the capture:', e); }
   } else {
     uploading = true;
@@ -503,7 +555,7 @@ $('startBtn').onclick = async () => {
         }
         resolve(data?.job ?? null);
       };
-      xhr.open('POST', `/api/upload?name=${encodeURIComponent(chosen.file.name)}&preset=${preset}`);
+      xhr.open('POST', `/api/upload?name=${encodeURIComponent(chosen.file.name)}&preset=${preset}${extra}`);
       xhr.send(chosen.file);
     });
     uploading = false;
@@ -559,6 +611,7 @@ function setFilter(f) {
 }
 $('tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) setFilter(b.dataset.f); };
 const STEPS = ['Tracking', 'Views', '4D fit', 'Packaging'];
+const stepsOf = (j) => lastData?.pipelines?.[j.pipeline ?? '4danyone']?.steps ?? STEPS;
 
 let lastData = null;
 const NEED_GB = 24;   // the view stage peaks at ~23 GB allocated, ~30 GB reserved
@@ -589,6 +642,7 @@ async function refresh() {
   $('gpuText').textContent = data.gpu ? `Processing ${data.gpu.title} · ${data.gpu.pct}%` + (data.queued ? ` · ${data.queued} queued` : '')
     : gw ? `GPU busy with other programs · ${(data.gpuMem.usedMB / 1024).toFixed(0)} GB used` : 'GPU idle';
   reportFailures();
+  if ($('newDlg').open) syncPipeline();
   render();
 }
 
@@ -633,6 +687,7 @@ async function showDetails(id) {
     det.stage ? `<span class="pill">${failed ? 'During: ' : ''}${esc(det.stage)}</span>` : '',
     det.exitCode != null ? `<span class="pill">Exit code ${esc(det.exitCode)}</span>` : '',
     `<span class="pill">${det.preset === 'best' ? 'Production' : 'Preview'}</span>`,
+    det.pipeline === '4danything' ? `<span class="pill">4DAnything${det.prompt ? ` · ${esc(det.prompt)}` : ''}</span>` : '',
     det.started ? `<span class="pill">Started ${esc(when(det.started))}</span>` : '',
     det.failedAt ? `<span class="pill">Failed ${esc(when(det.failedAt))}</span>` : '',
     `<span class="pill mono">${esc(det.run)}</span>`,
@@ -697,7 +752,8 @@ $('errCopy').onclick = async () => {
 function cardHTML(j) {
   const ready = j.status === 'done', active = j.status === 'running' || j.status === 'queued', failed = !ready && !active;
   const info = j.info;
-  const badges = [j.example ? '<span class="badge accent">Example</span>' : '', !j.example && !j.external ? `<span class="badge">${j.preset === 'best' ? 'Production' : 'Preview'}</span>` : ''].join('');
+  const badges = [j.example ? '<span class="badge accent">Example</span>' : '', !j.example && !j.external ? `<span class="badge">${j.preset === 'best' ? 'Production' : 'Preview'}</span>` : '',
+    j.pipeline === '4danything' ? '<span class="badge">4DAnything</span>' : ''].join('');
   let media = '';
   if (j.poster && j.cutout) media = `<img class="cutout" src="${esc(j.poster)}" alt="" loading="lazy"><span class="floor"></span>`;
   else if (j.poster) media = `<img src="${esc(j.poster)}" alt="" loading="lazy">`;
@@ -708,8 +764,8 @@ function cardHTML(j) {
     const step = Math.max(1, j.step);
     const within = j.step === 2 ? (/(\d+)%/.exec(j.stage)?.[1] ?? 30) : j.step === 3 ? (/(\d+)%/.exec(j.stage)?.[1] ?? 5) : 40;
     overlay = `<div class="scrim">${queued ? '<div class="big" style="font-size:16px">Queued</div>' : `<div class="big">${j.pct}%</div>`}
-      <div class="steps">${STEPS.map((_, k) => `<i class="${queued ? '' : k + 1 < step ? 'done' : k + 1 === step ? 'now' : ''}" style="--p:${within}%"></i>`).join('')}</div>
-      <div class="steplabels">${STEPS.map((s, k) => `<span class="${!queued && k + 1 === step ? 'on' : ''}">${s}</span>`).join('')}</div></div>`;
+      <div class="steps">${stepsOf(j).map((_, k) => `<i class="${queued ? '' : k + 1 < step ? 'done' : k + 1 === step ? 'now' : ''}" style="--p:${within}%"></i>`).join('')}</div>
+      <div class="steplabels">${stepsOf(j).map((s, k) => `<span class="${!queued && k + 1 === step ? 'on' : ''}">${s}</span>`).join('')}</div></div>`;
     meta = queued ? esc(j.stage) : j.stalled ? `No progress for ${j.stalled} min · view log`
       : `${esc(j.stage.replace(/ · \d+%$/, ''))}${j.eta != null ? ` · ${fmtMin(j.eta)} left` : ''}`;
   } else if (failed) {

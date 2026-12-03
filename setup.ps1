@@ -2,13 +2,15 @@
 #   .\setup.ps1 -Data D:\4DStudio\data -Models D:\4DStudio\models
 #   .\setup.ps1 -SmplxZip C:\Downloads\models_smplx_v1_1.zip      # install SMPL-X from the official zip
 #   .\setup.ps1 -SkipExamples                                      # skip the example clips and models (~1.5 GB)
+#   .\setup.ps1 -With4DAnything                                    # also install the optional 4DAnything pipeline (~45 GB)
 # Safe to re-run: every step skips what is already there.
 param(
     [string]$Data = "",
     [string]$Models = "",
     [string]$SmplxZip = "",
     [switch]$SkipBuild,
-    [switch]$SkipExamples
+    [switch]$SkipExamples,
+    [switch]$With4DAnything
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -70,6 +72,25 @@ Step '6/6 Examples (20 Pexels clips + 6 ready-made 4D models)'
 if ($SkipExamples) { Write-Host 'skipped' } else {
     Compose run --rm -T fdanyone python scripts/download_example.py --data_dir /app/data
     Compose run --rm -T -v "$root\web:/app/web:ro" -v "$root\app:/app/appsrc:ro" fdanyone bash /app/appsrc/examples.sh
+}
+
+if ($With4DAnything) {
+    Step '4DAnything (optional): any single object. Image ~20 GB, weights ~35 GB'
+    $vram = 0
+    if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) { $vram = [int](nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | Select-Object -First 1) }
+    if ($vram -and $vram -lt 24000) { Write-Warning "4DAnything needs about 24 GB of GPU memory for 32 frames; this GPU has $([math]::Round($vram / 1024)) GB." }
+    New-Item -ItemType Directory -Force (Join-Path $FdaModels '4danything\checkpoints') | Out-Null
+    if ($SkipBuild) { Write-Host 'image build skipped' } else { Compose --profile 4danything build a4d }
+    Compose --profile 4danything run --rm -T a4d python -c "import torch; assert torch.cuda.is_available(), 'no GPU visible in Docker'; print('GPU in Docker:', torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))"
+    Write-Host 'Two weights are gated on Hugging Face. With the account of your token, accept the terms of:'
+    Write-Host '  https://huggingface.co/facebook/sam-3d-objects   and   https://huggingface.co/facebook/VGGT-Omega'
+    if (-not $env:HF_TOKEN) {
+        $sec = Read-Host 'Hugging Face read token (hf_...)' -AsSecureString
+        $env:HF_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+    }
+    # -e HF_TOKEN passes the variable from this process, so the token never appears on a command line
+    $appsrc = Join-Path $root 'app'
+    Compose --profile 4danything run --rm -T -e HF_TOKEN -v "${appsrc}:/app/appsrc:ro" a4d bash /app/appsrc/a4d_weights.sh
 }
 
 Write-Host "`nSetup complete. Start the app with:  .\app\start.ps1   (http://127.0.0.1:7870/)" -ForegroundColor Green
