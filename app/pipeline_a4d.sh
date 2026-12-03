@@ -21,7 +21,7 @@ if [ "${n:-0}" -lt 8 ]; then echo "error: the clip is too short for 4DAnything (
 stride=$(( (n + frames - 1) / frames ))
 used=$(( (n + stride - 1) / stride ))
 out_fps=$(awk "BEGIN { printf \"%.6f\", $fps / $stride }")
-stamp "clip: $n frames at $fps fps -> $used frames, every ${stride}th ($out_fps fps)${prompt:+, object: $prompt}"
+stamp "clip: $n frames at $fps fps -> $used frames, 1 in $stride ($out_fps fps)${prompt:+, object: $prompt}"
 
 if [ -f "$out/precompute/cameras.npz" ]; then
   stamp "SKIP precompute (masks, depth and cameras already computed)"

@@ -477,7 +477,7 @@ function syncPipeline() {
   const id = pipelineChosen(), p = info[id]?.presets;
   $('promptField').hidden = id !== '4danything';
   if (id === '4danything') {
-    $('fastTime').textContent = `≈ ${p?.fast?.minutes ?? 15} min`; $('bestTime').textContent = `≈ ${p?.best?.minutes ?? 25} min`;
+    $('fastTime').textContent = `≈ ${p?.fast?.minutes ?? 12} min`; $('bestTime').textContent = `≈ ${p?.best?.minutes ?? 16} min`;
     $('fastNote').textContent = `${p?.fast?.frames ?? 24} frames spread over the clip. Good for checking that the right object is followed.`;
     $('bestNote').textContent = `${p?.best?.frames ?? 32} frames: smoother motion; needs about 24 GB of GPU memory.`;
   } else {

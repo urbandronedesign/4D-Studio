@@ -574,11 +574,15 @@ window.addEventListener('keydown', (e) => {
 
 // ---------- sorting + render loop ----------------------------------------------------------------------
 let sorting = false, sortId = 0, drawCount = 0, sortedTime = NaN, sortedView = null, sortMs = 0, sortSent = 0;
+// The time the drawn indices were sorted for. A model whose Gaussians each live for one frame (header.sync_sort,
+// written by export_a4d.py) is drawn at that time: drawn at the current time, a sort that arrives late would select
+// Gaussians that have already faded out, and the frame would be empty. Other models keep drawing at the current time.
+let shownTime = NaN;
 worker.onmessage = (e) => {
   const d = e.data;
   gl.bindBuffer(gl.ARRAY_BUFFER, indexBuf);
   gl.bufferData(gl.ARRAY_BUFFER, d.indices, gl.DYNAMIC_DRAW);
-  drawCount = d.count; sorting = false; sortMs = performance.now() - sortSent;
+  drawCount = d.count; sorting = false; sortMs = performance.now() - sortSent; shownTime = d.time;
   if (drawCount) $('loader').classList.add('gone');
   if (EVAL) window.__evalDebug = { got: d.id, want: evalJob?.id, count: d.count, total: d.total };
   if (evalJob && d.id === evalJob.id) {   // draw the requested training camera and hand back a PNG
@@ -671,7 +675,7 @@ function frame(now) {
     worker.postMessage({ type: 'sort', view, time, id: ++sortId });
   }
   const fy = h / (2 * Math.tan(fovy / 2));
-  draw(view, projMatrix(fovy, w / h, 0.05, 100), fy, fy, w, h, e, time);
+  draw(view, projMatrix(fovy, w / h, 0.05, 100), fy, fy, w, h, e, H.sync_sort && Number.isFinite(shownTime) ? shownTime : time);
   if (now - statsAt > 250) { statsAt = now; updateStats(); }
 }
 requestAnimationFrame(frame);

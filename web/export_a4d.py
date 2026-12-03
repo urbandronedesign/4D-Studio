@@ -18,7 +18,8 @@ where the same splat is drawn twice at the same place, rather than leave a gap w
 World: frame 0's camera (as 4DAnything's scene videos), converted from OpenCV to Y up, scaled so the median scene
 depth is 2 units. Colour: SH band 0 only (4DAnything has no higher bands).
 
-Usage: python export_a4d.py --clip <clip folder> --out model_sh0.s4d --fps 12 [--max-records 3000000]
+Usage: python export_a4d.py --clip <clip folder> --out model_sh0.s4d --fps 12 [--max-records 2000000]
+The default cap keeps the file within the size of the larger 4DAnyone models (about 70 MB, 2 M records).
 Only numpy is needed.
 """
 from __future__ import annotations
@@ -34,6 +35,7 @@ C0 = 0.28209479177387814
 FLIP = np.array([-1.0, -1.0, 1.0])            # 4DAnything layout (PyTorch3D camera) -> OpenCV camera
 YUP = np.diag([1.0, -1.0, -1.0])              # OpenCV axes (y down, z forward) -> player world (y up, z backward)
 MARGINAL = 0.98
+HOME_FOV = 40.0                               # degrees, the player's starting lens
 DELTA = 0.01                                  # of a frame: where the player samples frame i
 OVERLAP = 0.002                               # of a frame: intervals overlap by this much on each side, so the
                                               # rounding of t0 (u16) and sigma (f16) never opens a gap between them
@@ -198,9 +200,15 @@ def write_s4d(path: Path, r, frames_n, fps, cameras, source):
     plo, phi = np.percentile(mu[solid], 1, 0), np.percentile(mu[solid], 99, 0)
     center = (plo + phi) / 2
     radius = float(max(np.max(phi - plo) / 2, 1e-3))
+    # Home view: a 40 degree lens looking from where the clip was filmed (frame 0's camera direction), far enough back to
+    # see the object's whole path. Not frame 0's camera itself: a telephoto shot (the kangaroo example is about 10
+    # degrees) aimed where the clip starts would crop the object as soon as it moves. The exact cameras stay in
+    # header.cameras for ?eval renders.
     cam = cameras[0]
     c2w = np.linalg.inv(np.asarray(cam["w2c"]))
-    fov_y = math.degrees(2 * math.atan(cam["height"] / (2 * float(cam["K"][1][1]))))
+    fov_y = HOME_FOV
+    forward = c2w[:3, 2] / np.linalg.norm(c2w[:3, 2])                  # OpenCV camera: +z looks forward
+    eye = center - forward * radius / math.tan(math.radians(fov_y) / 2) * 1.1
     progress = []
     step = max(1, n // 256)
     for c in list(range(step, n, step)) + [n]:
@@ -212,7 +220,8 @@ def write_s4d(path: Path, r, frames_n, fps, cameras, source):
         "times": [DELTA / fps, (frames_n - 1 + DELTA) / fps] if frames_n > 1 else [0.0, 0.0],
         "bbox": [lo.tolist(), hi.tolist()], "trange": [tlo, thi],
         "center": center.tolist(), "radius": radius, "up": [0, 1, 0],
-        "home": {"eye": c2w[:3, 3].tolist(), "target": center.tolist(), "fov_y": fov_y, "name": cam["name"]},
+        "home": {"eye": eye.tolist(), "target": center.tolist(), "fov_y": fov_y, "name": cam["name"]},
+        "sync_sort": True,                    # each Gaussian lives one frame: the player draws at the sorted time
         "progress": progress, "source": source,
     }
     hb = json.dumps(header, separators=(",", ":")).encode()
@@ -232,7 +241,7 @@ def main():
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--fps", type=float, required=True, help="frame rate of the frames 4DAnything used (source fps / stride)")
     ap.add_argument("--min-opacity", type=float, default=0.02, help="drop Gaussians never more opaque than this")
-    ap.add_argument("--max-records", type=int, default=3_000_000,
+    ap.add_argument("--max-records", type=int, default=2_000_000,
                     help="cap on records (Gaussians x frame intervals); keeps the most visible Gaussians")
     a = ap.parse_args()
     frames, cameras, _ = load_clip(a.clip)

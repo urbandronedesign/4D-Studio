@@ -31,11 +31,11 @@ const PRESETS = {
   fast: { label: 'Fast', views: 12, vpl: 6, pitches: '[0,30]', steps: 20000, minutes: 45, weights: [0.3, 0.65] },
   best: { label: 'Best', views: 48, vpl: 16, pitches: '[-10,15,35]', steps: 100000, minutes: 190, weights: [0.24, 0.73] },
 };
-// 4DAnything reconstructs the whole clip in one forward pass, from frames spread evenly over it (32 frames need about
-// 24 GB of GPU memory). The minutes are estimates until measured on the studio's GPUs.
+// 4DAnything reconstructs the whole clip in one forward pass, from frames spread evenly over it. Measured on an RTX
+// 6000 Ada with 24 frames: 11 min and 21 GB (masks and cameras 2 min, reconstruction 9 min); 32 frames is extrapolated.
 const A4D_PRESETS = {
-  fast: { label: 'Fast', frames: 24, minutes: 15, weights: [0.45, 0.5] },
-  best: { label: 'Best', frames: 32, minutes: 25, weights: [0.45, 0.5] },
+  fast: { label: 'Fast', frames: 24, minutes: 12, weights: [0.18, 0.8] },
+  best: { label: 'Best', frames: 32, minutes: 16, weights: [0.18, 0.8] },
 };
 // service = the docker compose service (also the container name prefix); model = the file that marks a finished job.
 const PIPELINES = {
@@ -194,8 +194,8 @@ const HINTS = [
   [/No space left on device/, 'The disk holding the data folder (or Docker\'s disk image) is full. Free some space and Retry.'],
   [/SMPLX_NEUTRAL|body_models.*No such file/, 'The SMPL-X body model is missing. Run  .\\setup.ps1 -SmplxZip <path to models_smplx_v1_1.zip>  and Retry.'],
   // 4DAnything
-  [/GatedRepoError|Access to model .* is restricted|401 Client Error.*huggingface|Cannot access gated repo/,
-    '4DAnything needs two gated Hugging Face models (facebook/sam-3d-objects, facebook/VGGT-Omega). Accept their terms on huggingface.co with the account of your token, then run  .\\setup.ps1 -With4DAnything  again.'],
+  [/GatedRepoError|Access to model .* is restricted|401 Client Error|Cannot access gated repo|User Access Token .* is expired/,
+    '4DAnything needs two gated Hugging Face models (facebook/sam-3d-objects, facebook/VGGT-Omega). Accept their terms on huggingface.co with the account of your token, check that the token has not expired (huggingface.co/settings/tokens), then run  .\\setup.ps1 -With4DAnything  again.'],
   [/checkpoints\/(4danything|sam3d_objscale)\/.*(No such file|not found)|No such file or directory: 'checkpoints/,
     'The 4DAnything weights are missing. Run  .\\setup.ps1 -With4DAnything  and Retry.'],
   [/no such service: a4d|pull access denied for 4danything|4danything:latest.*not found|No such image: 4danything/,

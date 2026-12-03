@@ -112,14 +112,14 @@ pass, from up to 32 frames. It is not related to 4DAnyone and is optional: nothi
 | Subject | one person, whole body | any single object, picked automatically or named in the **Object** field |
 | Frames | the first 121 (about 5 s) | up to 24 (Preview) or 32 (Production), spread over the whole clip |
 | Best clips | 4–10 s | 1–4 s; longer clips play back jerkily; aspect ratio between 1:2 and 2:1 |
-| Result | the person, SH degree 3 and 1 | the object only (no background), SH degree 0, in frame 0's camera, relative scale |
-| Time and GPU | 45 min to 3 h, about 24 GB | estimated 15–25 min, about 24 GB for 32 frames (not measured yet) |
+| Result | the person, SH degree 3 and 1 | the object only (no background), SH degree 0, in frame 0's camera, relative scale; at most 2 M records (about 70 MB, 60 MB gzipped) |
+| Time and GPU | 45 min to 3 h, about 24 GB | about 11 min and 21 GB for 24 frames (measured below); the first job also compiles gsplat once (+4 min) |
 | Container | `fdanyone` | `a4d` (profile `4danything`, image `4danything:latest`) |
 
 **Install** (on top of a normal setup):
 
 ```powershell
-.\setup.ps1 -With4DAnything     # builds the a4d image, then downloads ~35 GB of weights into <models>\4danything
+.\setup.ps1 -With4DAnything     # builds the a4d image (36 GB), then downloads 28 GB of weights into <models>\4danything
 ```
 
 Two weight repositories are **gated** on Hugging Face: with the account of your token, accept the terms of
@@ -131,10 +131,19 @@ first. The script asks for the token (or reads `HF_TOKEN`) and passes it to the 
 `infer.py`, then `web\export_a4d.py` turns the per-frame Gaussians into the same `.s4d` format as 4DAnyone's models, so
 the player is unchanged, and `app\poster_a4d.py` renders the poster. Retry skips the steps already done.
 
+**Measured** (2026-12-03, RTX 6000 Ada, 4DAnything's own 2 s kangaroo example: 48 frames at 24 fps, so 24 used):
+
+- object masks, depth and cameras: 1.9 min;
+- reconstruction: 9.1 min;
+- export and poster: about 10 s;
+- peak GPU memory: 21 GB.
+
+SAM 3D Objects gave 152k Gaussians per frame; the 2 M record cap keeps the 87k most visible.
+
 **The image:** 4DAnything pins torch 2.6 / CUDA 12.4, which has no kernels for the RTX 5090. `docker\Dockerfile.a4d` keeps
 its code at a fixed commit and re-pins the same packages to torch 2.8 / CUDA 12.8 (xformers 0.0.32.post2, spconv-cu126
-2.3.8, pytorch3d 0.7.9+pt2.8.0cu128). This re-pin is the part to watch: it is built and tested on the studio's GPUs
-before it is relied on.
+2.3.8, pytorch3d 0.7.9+pt2.8.0cu128). The re-pinned stack is verified on Ada (sm_89, the run above). The image also
+carries Blackwell kernels, but has not been run on an RTX 5090 yet.
 
 **Licences:** 4DAnything's code is MIT; SAM 3D Objects and its 4DAnything fine-tune are under the SAM License; VGGT-Omega
 is FAIR Noncommercial Research. As with 4DAnyone, the result is for research and personal use. See [CREDITS.md](CREDITS.md).
@@ -279,6 +288,11 @@ URL switches: `?marginal=<x>` overrides the temporal cut, `?legacy` brings back 
 - Record fields: mean (u16 ×3, quantised in the bbox), t0 (u16), velocity (f16 ×3), σt (f16), log-scale (f16 ×3), quaternion (i16 ×4), SH DC colour (f16 ×3, unclamped), opacity (u8), padding, SH bands 1..d (i8 each).
 - Coordinates are 4DAnyone's world: Y up, metres (the exporter multiplies the npz's training units by `space_scale` 0.1).
 - The older `S4D1` layout (i8 quaternion, u8 RGBA) is still readable; `export_4d.py --v1` writes it.
+- 4DAnything models (`export_a4d.py`) use the same layout:
+  - one record per Gaussian per frame interval, moving linearly between the two frames;
+  - `marginal_threshold` 0.98, so each record shows only during its interval;
+  - `sync_sort` in the header: the player draws at the time the sort was made for, so a late sort never selects
+    records that have already faded out. 4DAnyone models keep drawing at the current time.
 
 ### Hosting it online
 
@@ -352,7 +366,7 @@ python web\test_export_a4d.py --visual --keep out  # also writes out\model_sh0.s
 ## 8. Known limits and next steps
 
 - The app has **no authentication**: keep it on `127.0.0.1`, or a trusted network / VPN (for example Tailscale) with `-Lan`.
-- 4DAnything: the re-pinned image and the timings are not yet verified on real clips; very long clips are sampled sparsely.
+- 4DAnything: not yet run on an RTX 5090. Frames are taken 1 in N, so a 48-frame clip gives 24 frames, not 32. Very long clips are sampled sparsely.
 - Tested on Windows with an RTX 5090. Linux would need shell equivalents of the PowerShell scripts (the server and pipeline are portable).
 - The 4D player has been tested on desktop browsers; phones have less GPU memory and slower CPUs for the sort.
 - Each new clip needs the GPU pipeline; only playback runs in the browser.

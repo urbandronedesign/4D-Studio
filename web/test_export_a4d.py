@@ -141,6 +141,7 @@ def main():
     check(set(counts.tolist()) <= {n, 2 * n} and (counts == 2 * n).mean() < 0.01,
           f"two records per Gaussian only in the overlaps ({100 * (counts == 2 * n).mean():.2f} % of the time)")
     check(abs(h["times"][1] - (F - 1 + ex.DELTA) / FPS) < 1e-9 and h["frames"] == F and h["fps"] == FPS, "header times, frames, fps")
+    check(h.get("sync_sort") is True, "header asks the player to draw at the sorted time (sync_sort)")
     print(f"\n{'all checks passed' if not fails else f'{fails} check(s) failed'} · model: {out}")
     sys.exit(1 if fails else 0)
 

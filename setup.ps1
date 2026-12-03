@@ -2,7 +2,7 @@
 #   .\setup.ps1 -Data D:\4DStudio\data -Models D:\4DStudio\models
 #   .\setup.ps1 -SmplxZip C:\Downloads\models_smplx_v1_1.zip      # install SMPL-X from the official zip
 #   .\setup.ps1 -SkipExamples                                      # skip the example clips and models (~1.5 GB)
-#   .\setup.ps1 -With4DAnything                                    # also install the optional 4DAnything pipeline (~45 GB)
+#   .\setup.ps1 -With4DAnything                                    # also install the optional 4DAnything pipeline (~70 GB)
 # Safe to re-run: every step skips what is already there.
 param(
     [string]$Data = "",
@@ -75,7 +75,7 @@ if ($SkipExamples) { Write-Host 'skipped' } else {
 }
 
 if ($With4DAnything) {
-    Step '4DAnything (optional): any single object. Image ~20 GB, weights ~35 GB'
+    Step '4DAnything (optional): any single object. Image ~36 GB, weights ~35 GB'
     $vram = 0
     if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) { $vram = [int](nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | Select-Object -First 1) }
     if ($vram -and $vram -lt 24000) { Write-Warning "4DAnything needs about 24 GB of GPU memory for 32 frames; this GPU has $([math]::Round($vram / 1024)) GB." }
