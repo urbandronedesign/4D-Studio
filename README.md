@@ -17,6 +17,8 @@ Timings are for an RTX 5090.
 
 > **Licence warning:** several components (Wan2.2 Turbo LoRA: CC BY-NC-SA, GVHMR, SMPL-X) are **non-commercial**.
 > This setup is for **research and personal use only**. See [CREDITS.md](CREDITS.md).
+>
+> 4D Studio's own code is MIT ([LICENSE](LICENSE)). The components it downloads and runs keep their own licences.
 
 ---
 
