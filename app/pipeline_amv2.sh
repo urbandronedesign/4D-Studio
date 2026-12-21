@@ -96,7 +96,8 @@ else
   gpu_mb=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 || echo 0)
   if [ "${AMV2_LOW_VRAM:-}" = 1 ] || { [ "${gpu_mb:-0}" -gt 0 ] && [ "$gpu_mb" -lt 20000 ]; }; then args+=(--low_vram); fi
   rm -rf "$out/result.tmp"
-  python inference/video_to_4d.py "${args[@]}"
+  # amv2_run.py is inference/video_to_4d.py with the mesh generated from a tight crop of the first frame
+  python /app/appsrc/amv2_run.py "${args[@]}"
   rm -rf "$out/result"; mv "$out/result.tmp" "$out/result"
   stamp "DONE actionmeshv2"
 fi

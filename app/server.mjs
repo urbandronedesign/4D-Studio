@@ -177,7 +177,7 @@ function progressAmv2(j) {
     if (m) return { pct: Math.round(100 * (wMask + wAnim * (0.35 + 0.6 * Number(m[1]) / 100))), stage: `Animating the mesh · ${m[1]}%` };
     if (/\[ActionMeshV2\] (Reference generated|Factorization)/.test(log)) return { pct: Math.round(100 * (wMask + wAnim * 0.3)), stage: 'Animating the mesh' };
     // the first job copies about 19 GB of weights to the cache volume (see pipeline_amv2.sh); every job then loads them
-    if (!/\[ActionMeshV2\] (Video|\{Video)/.test(log)) return { pct: Math.round(100 * (wMask + wAnim * 0.1)),
+    if (!/\[ActionMeshV2\] (Video|\{Video|First frame for the mesh)/.test(log)) return { pct: Math.round(100 * (wMask + wAnim * 0.1)),
       stage: /copying .* to the weights cache/.test(log) && !/\[ActionMeshV2\]/.test(log) ? 'Animating the mesh · copying the models (first run only)' : 'Animating the mesh · loading the models' };
     return { pct: Math.round(100 * (wMask + wAnim * 0.25)), stage: j.asset ? 'Animating the mesh' : 'Generating the mesh from the first frame' };
   }
