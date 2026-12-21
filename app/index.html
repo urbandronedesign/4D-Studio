@@ -665,7 +665,7 @@ function showChecks() {
     if (fpsEst) {
       const span = Math.max(1, Math.round(d * fpsEst)), all = Math.ceil(span / ps.stride), used = Math.min(all, ps.maxFrames);
       if (used < 16) checks.push(['bad', `Too short: ${used} frames would be used. ActionMeshV2 needs at least 16${ps.stride > 1 ? ' (Production uses every frame)' : ''}.`]);
-      else checks.push([all > used ? 'warn' : 'ok', `${used} frames used, ${(fpsEst / ps.stride).toFixed(1)} per second${all > used
+      else checks.push([all > used + 2 ? 'warn' : 'ok', `${used} frames used, ${(fpsEst / ps.stride).toFixed(1)} per second${all > used + 2
         ? `: only the first ${(used * ps.stride / fpsEst).toFixed(1)} s. Keep a shorter part (Set start / Set end) to choose which.` : '.'}`]);
     } else if (d < 0.6) checks.push(['bad', `Too short: ${d.toFixed(1)} s.`]);
     checks.push(['ok', `${w}×${h}. One subject, whole in frame the whole time, standing out from its background`]);
