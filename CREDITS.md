@@ -25,6 +25,8 @@ This project assembles open work by others. Their licences apply to their parts;
 | [PAD3R](https://github.com/pad3r/pad3r-public), [TRELLIS](https://github.com/microsoft/TRELLIS), [MoGe](https://github.com/microsoft/MoGe) · optional | used inside 4DAnything | see repositories |
 | [ActionMeshV2](https://github.com/facebookresearch/ActionMeshV2) (Meta Reality Labs, UCL, SpAItial) and [its weights](https://huggingface.co/facebook/ActionMeshV2) · optional | Video → animated mesh | **FAIR Noncommercial Research License** (code, weights and outputs); cloned by the image, not copied here |
 | [TripoSG](https://github.com/VAST-AI-Research/TripoSG) (VAST) · optional | ActionMeshV2's mesh from the first frame, and its mesh VAE | MIT |
+| [TripoSplat](https://github.com/VAST-AI-Research/TripoSplat) (VAST) and [its weights](https://huggingface.co/VAST-AI/TripoSplat) · optional | ActionMeshV2's Gaussians from the first frame, and their VAE | MIT; the weights bundle DINOv3 and a FLUX.2 VAE, under their own terms |
+| [TripoSplat-Training](https://github.com/runjie-yan/TripoSplat-Training) · optional | the code of that VAE | no licence file in the repository |
 | [DINOv2](https://huggingface.co/facebook/dinov2-large) · optional | ActionMeshV2's video encoder | Apache-2.0 |
 | [diso](https://github.com/SarahWeiii/diso) · optional | mesh extraction inside TripoSG | **CC BY-NC 4.0** |
 

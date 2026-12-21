@@ -33,6 +33,8 @@ def main():
     ap.add_argument("--weights", required=True)
     ap.add_argument("--dinov2", required=True)
     ap.add_argument("--triposg", required=True)
+    ap.add_argument("--triposplat", help="TripoSplat weights (Gaussians only)")
+    ap.add_argument("--representation", choices=("mesh", "gaussians"), default="mesh")
     ap.add_argument("--first_frame", choices=("tight", "shared"), default="tight")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--low_vram", action="store_true")
@@ -44,10 +46,16 @@ def main():
         raise ValueError(f"at least {ActionMeshV2Config.window_size} frames are needed, got {len(full)}")
     frames = preprocess_frames(full, keep_alpha)                 # squares, one box for the whole clip
 
-    amv2 = ActionMeshV2.from_pretrained(a.weights, representation="mesh", dinov2=a.dinov2, triposg=a.triposg,
-                                        seed=a.seed, low_vram=a.low_vram)
+    amv2 = ActionMeshV2.from_pretrained(a.weights, representation=a.representation, dinov2=a.dinov2, triposg=a.triposg,
+                                        triposplat=a.triposplat or "VAST-AI/TripoSplat", seed=a.seed, low_vram=a.low_vram)
     amv2.load_models(generate=a.asset is None)
     asset = a.asset
+    if a.representation == "gaussians":
+        # TripoSplat crops the first frame by its mask itself; the result is one PLY of Gaussians per frame
+        animation = amv2.animate(frames, asset)
+        animation.save(a.output)
+        logger.info(f"Saved to {os.path.abspath(a.output)}")
+        return
     if asset is None and a.first_frame == "tight":
         (first,) = preprocess_frames(full[:1], keep_alpha)       # the first frame, cropped to the subject alone
         shared = frames[0].getchannel("A").getbbox()

@@ -101,7 +101,7 @@ if ($With4DAnything) {
 }
 
 if ($WithActionMeshV2) {
-    Step 'ActionMeshV2 (optional): any subject as an animated mesh. Image ~30 GB, weights ~19 GB, none gated (no token needed)'
+    Step 'ActionMeshV2 (optional): any subject as an animated mesh. Image ~30 GB, weights ~27 GB (mesh and Gaussians), none gated (no token needed)'
     New-Item -ItemType Directory -Force (Join-Path $FdaModels 'actionmeshv2') | Out-Null
     if ($SkipBuild) { Write-Host 'image build skipped' } else { Compose --profile actionmeshv2 build amv2 }
     Compose --profile actionmeshv2 run --rm -T amv2 python -c "import torch; assert torch.cuda.is_available(), 'no GPU visible in Docker'; print('GPU in Docker:', torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))"

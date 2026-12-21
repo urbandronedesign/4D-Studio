@@ -52,11 +52,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # wheel built without it.
 RUN FORCE_CUDA=1 uv pip install --no-cache diso==0.1.4 --no-build-isolation
 
+# gsplat, for the Gaussian output only (it renders the views that describe the subject). Compiled like diso.
+RUN FORCE_CUDA=1 MAX_JOBS=8 uv pip install --no-cache gsplat --no-binary gsplat --no-build-isolation
+
 # For 4D Studio's own steps: BiRefNet's model code (subject masks, app/amv2_mask.py) needs timm and kornia.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install timm kornia
 
-RUN python -c "import torch, torchvision, diso, timm, kornia, trimesh; import actionmeshv2.pipeline; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'archs', torch.cuda.get_arch_list())"
+RUN python -c "import torch, torchvision, diso, gsplat, timm, kornia, trimesh; import actionmeshv2.pipeline; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'archs', torch.cuda.get_arch_list())"
 
 VOLUME ["/app/models", "/app/data"]
 CMD ["bash"]

@@ -354,6 +354,8 @@ pre.code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
           <small id="a4dNote">Any single object (an animal, a prop, a vehicle) in one pass, from 24 to 48 frames spread over the clip or the part you keep. The object only, without its background.</small></label>
         <label id="amv2Opt"><input type="radio" name="pipeline" value="actionmeshv2"><b>ActionMeshV2</b><span class="time">mesh · experimental</span>
           <small id="amv2Note">Any single subject as an animated mesh (GLB, for Blender or a game engine), over the whole clip. The mesh is made from the first frame and has no texture, unless you give your own.</small></label>
+        <label id="amv2gsOpt"><input type="radio" name="pipeline" value="actionmeshv2-gs"><b>ActionMeshV2 · Gaussians</b><span class="time">colour · experimental</span>
+          <small id="amv2gsNote">The same subject and motion as coloured 3D Gaussians instead of a mesh: nothing to texture, but heavy (about 15 MB per frame), played frame by frame on this computer.</small></label>
       </fieldset>
       <label class="field" id="promptField" hidden>Object, optional
         <input id="promptIn" maxlength="60" autocomplete="off" placeholder="dog, red car… empty = the most visible object"></label>
@@ -509,7 +511,7 @@ let vidMeta = null;   // { d, w, h } of the clip in the dialog
 const pipelineChosen = () => document.querySelector('input[name=pipeline]:checked')?.value ?? '4danyone';
 function syncPipeline() {
   const info = lastData?.pipelines ?? {};
-  for (const [pid, opt] of [['4danything', 'a4dOpt'], ['actionmeshv2', 'amv2Opt']]) {     // the optional pipelines
+  for (const [pid, opt] of [['4danything', 'a4dOpt'], ['actionmeshv2', 'amv2Opt'], ['actionmeshv2-gs', 'amv2gsOpt']]) {     // the optional pipelines
     const st = info[pid], radio = document.querySelector(`input[name=pipeline][value="${pid}"]`);
     radio.disabled = !st?.available;
     $(opt).classList.toggle('off', !st?.available);
@@ -533,9 +535,9 @@ function syncPipeline() {
       radio.disabled = off; $('maxOpt').classList.toggle('off', off); $('maxOpt').title = mx.reason ?? '';
       if (off && radio.checked) document.querySelector('input[name=preset][value=best]').checked = true;
     }
-  } else if (id === 'actionmeshv2') {
+  } else if (id.startsWith('actionmeshv2')) {
     $('fastTime').textContent = `≈ ${p?.fast?.minutes ?? 2} min`; $('bestTime').textContent = `≈ ${p?.best?.minutes ?? 3} min`;
-    $('fastNote').textContent = `One frame in ${p?.fast?.stride ?? 2}, up to ${p?.fast?.maxFrames ?? 150} frames. Good for checking the mesh and the motion.`;
+    $('fastNote').textContent = `One frame in ${p?.fast?.stride ?? 2}, up to ${p?.fast?.maxFrames ?? 150} frames. Good for checking the shape and the motion.`;
     $('bestNote').textContent = `Every frame, up to ${p?.best?.maxFrames ?? 300}: the smoothest motion.`;
   } else {
     $('fastTime').textContent = '≈ 45 min'; $('bestTime').textContent = '≈ 3 h';
@@ -657,8 +659,9 @@ function showChecks() {
     const ar = h / w;
     checks.push([ar < 0.5 || ar > 2 ? 'bad' : 'ok', `${w}×${h}${ar < 0.5 || ar > 2 ? ': too wide or too tall (4DAnything needs an aspect ratio between 1:2 and 2:1)' : ''}`]);
     checks.push(['ok', 'One object, clearly visible. Name it above when other things move in the clip']);
-  } else if (pipelineChosen() === 'actionmeshv2') {
-    const ps = lastData?.pipelines?.actionmeshv2?.presets?.[presetChosen()] ?? { stride: 1, maxFrames: 300 };
+  } else if (pipelineChosen().startsWith('actionmeshv2')) {
+    const gs = pipelineChosen() === 'actionmeshv2-gs';
+    const ps = lastData?.pipelines?.[pipelineChosen()]?.presets?.[presetChosen()] ?? { stride: 1, maxFrames: 300 };
     if (fpsEst) {
       const span = Math.max(1, Math.round(d * fpsEst)), all = Math.ceil(span / ps.stride), used = Math.min(all, ps.maxFrames);
       if (used < 16) checks.push(['bad', `Too short: ${used} frames would be used. ActionMeshV2 needs at least 16${ps.stride > 1 ? ' (Production uses every frame)' : ''}.`]);
@@ -666,7 +669,8 @@ function showChecks() {
         ? `: only the first ${(used * ps.stride / fpsEst).toFixed(1)} s. Keep a shorter part (Set start / Set end) to choose which.` : '.'}`]);
     } else if (d < 0.6) checks.push(['bad', `Too short: ${d.toFixed(1)} s.`]);
     checks.push(['ok', `${w}×${h}. One subject, whole in frame the whole time, standing out from its background`]);
-    checks.push(assetFile ? ['warn', 'Your mesh must be posed as the first frame of the part kept, Y up. It keeps its topology, UVs and textures.']
+    checks.push(gs ? ['ok', `The Gaussians are generated from the first frame${trimmed() ? ' of the part kept' : ''}, in colour: start where the subject shows clearly.`]
+      : assetFile ? ['warn', 'Your mesh must be posed as the first frame of the part kept, Y up. It keeps its topology, UVs and textures.']
       : ['ok', `The mesh is generated from the first frame${trimmed() ? ' of the part kept' : ''}: start where the subject shows clearly. It has no texture.`]);
   } else {
     const part = trimmed() ? 'of the part kept' : '';
@@ -864,6 +868,7 @@ async function showDetails(id) {
     `<span class="pill">${presetName(det.preset)}</span>`, det.trim ? `<span class="pill">${det.trim[0]}–${det.trim[1]} s</span>` : '',
     det.pipeline === '4danything' ? `<span class="pill">4DAnything${det.prompt ? ` · ${esc(det.prompt)}` : ''}</span>` : '',
     det.pipeline === 'actionmeshv2' ? '<span class="pill">ActionMeshV2</span>' : '',
+    det.pipeline === 'actionmeshv2-gs' ? '<span class="pill">ActionMeshV2 · Gaussians</span>' : '',
     det.started ? `<span class="pill">Started ${esc(when(det.started))}</span>` : '',
     det.failedAt ? `<span class="pill">Failed ${esc(when(det.failedAt))}</span>` : '',
     `<span class="pill mono">${esc(det.run)}</span>`,
@@ -930,7 +935,8 @@ function cardHTML(j) {
   const info = j.info;
   const badges = [j.example ? '<span class="badge accent">Example</span>' : '', !j.example && !j.external ? `<span class="badge">${presetName(j.preset)}</span>` : '',
     j.pipeline === '4danything' ? '<span class="badge">4DAnything</span>' : '',
-    j.pipeline === 'actionmeshv2' || info?.mesh ? '<span class="badge">Mesh</span>' : ''].join('');
+    j.pipeline === 'actionmeshv2' || info?.mesh ? '<span class="badge">Mesh</span>' : '',
+    j.pipeline === 'actionmeshv2-gs' || info?.seq ? '<span class="badge">Gaussians</span>' : ''].join('');
   let media = '';
   if (j.poster && j.cutout) media = `<img class="cutout" src="${esc(j.poster)}" alt="" loading="lazy"><span class="floor"></span>`;
   else if (j.poster) media = `<img src="${esc(j.poster)}" alt="" loading="lazy">`;

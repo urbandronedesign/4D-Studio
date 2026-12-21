@@ -36,7 +36,7 @@
 <canvas id="c"></canvas>
 <div class="top"><span class="tag" id="title">4D splat</span><span class="tag" id="stats">loading…</span></div>
 <div id="msg">Loading…</div>
-<div style="position:fixed;left:16px;bottom:72px;font-size:10px;color:#6b6d74">Rendered with <a href="https://github.com/playcanvas/engine" target="_blank" rel="noopener" style="color:#8b8d95">PlayCanvas</a> · splats trained with <a href="https://github.com/MrNeRF/LichtFeld-Studio" target="_blank" rel="noopener" style="color:#8b8d95">LichtFeld Studio</a> from <a href="https://github.com/ant-research/4DAnyone" target="_blank" rel="noopener" style="color:#8b8d95">4DAnyone</a></div>
+<div id="credit" style="position:fixed;left:16px;bottom:72px;font-size:10px;color:#6b6d74">Rendered with <a href="https://github.com/playcanvas/engine" target="_blank" rel="noopener" style="color:#8b8d95">PlayCanvas</a> · splats trained with <a href="https://github.com/MrNeRF/LichtFeld-Studio" target="_blank" rel="noopener" style="color:#8b8d95">LichtFeld Studio</a> from <a href="https://github.com/ant-research/4DAnyone" target="_blank" rel="noopener" style="color:#8b8d95">4DAnyone</a></div>
 <div class="help">drag: orbit · right-drag / shift-drag: pan · wheel: zoom · space: play · ←/→: step · F: reframe</div>
 <div class="bar">
   <button id="play" title="Play / pause (space)">▶</button>
@@ -62,6 +62,10 @@ $('title').innerHTML = `<b>${manifest.run}</b> · ${N} frames · ${manifest.fps}
 const LABELS = { full: 'Full (SH3)', sh1: 'Medium (SH1)', sh0: 'Light (SH0)' };
 for (const v of manifest.variants ?? ['full']) $('quality').add(new Option(LABELS[v] ?? v, v, false, v === (quality || 'full')));
 $('quality').onchange = (e) => { params.set('q', e.target.value); location.search = params.toString(); };
+if (manifest.kind === 'actionmeshv2-gaussians') {      // one quality only, and other authors
+  $('quality').style.display = 'none';
+  $('credit').innerHTML = 'Rendered with <a href="https://github.com/playcanvas/engine" target="_blank" rel="noopener" style="color:#8b8d95">PlayCanvas</a> · Gaussians by <a href="https://github.com/facebookresearch/ActionMeshV2" target="_blank" rel="noopener" style="color:#8b8d95">ActionMeshV2</a> and <a href="https://github.com/VAST-AI-Research/TripoSplat" target="_blank" rel="noopener" style="color:#8b8d95">TripoSplat</a>';
+}
 
 // --- PlayCanvas app ---------------------------------------------------------------------------
 const canvas = $('c');
@@ -77,12 +81,13 @@ app.root.addChild(camera);
 
 // Frames are in a Y-down (COLMAP) world: rotate 180° about X so Y is up and the subject faces +Z.
 const root = new pc.Entity('sequence');
-root.setLocalEulerAngles(180, 0, 0);
+// A manifest with "yUp" (ActionMeshV2's Gaussians, written by app/amv2_export_gs.py) is already Y up, facing +Z.
+root.setLocalEulerAngles(manifest.yUp ? 0 : 180, 0, 0);
 app.root.addChild(root);
-const toView = ([x, y, z]) => new pc.Vec3(x, -y, -z);
+const toView = ([x, y, z]) => (manifest.yUp ? new pc.Vec3(x, y, z) : new pc.Vec3(x, -y, -z));
 
 // --- orbit camera -----------------------------------------------------------------------------
-const home = { target: toView(manifest.center), yaw: 0, pitch: -5,
+const home = { target: toView(manifest.center), yaw: manifest.yUp ? 25 : 0, pitch: manifest.yUp ? -10 : -5,
   dist: manifest.radius / Math.tan((40 * Math.PI / 180) / 2) * 1.25 };
 const orbit = { ...home, target: home.target.clone() };
 function applyCamera() {

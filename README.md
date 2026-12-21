@@ -183,7 +183,7 @@ New capture dialog offers it as a third **Pipeline**.
 **Install** (on top of a normal setup; `-Only` skips the steps of the normal setup):
 
 ```powershell
-.\setup.ps1 -Only -WithActionMeshV2     # builds the amv2 image (30 GB), then downloads 19 GB of weights into <models>\actionmeshv2
+.\setup.ps1 -Only -WithActionMeshV2     # builds the amv2 image (30 GB), then downloads 27 GB of weights (mesh and Gaussians) into <models>\actionmeshv2
 ```
 
 None of the weights is gated, so no Hugging Face token is asked for.
@@ -216,10 +216,27 @@ disk). So the first job copies the weights (19 GB, 1.8 min) into a Docker volume
 reads them there. The copy is redone after the weights are downloaded again. To free the space:
 `docker volume rm docker_amv2-weights`.
 
+**A sharper mesh.** ActionMeshV2 crops every frame with one box, the one that holds the subject over the whole clip,
+and makes the mesh from the first of these crops: a subject that moves across the picture is small in it.
+`app\amv2_run.py` (its `inference/video_to_4d.py` with this one change) makes the mesh from the subject alone, then
+animates it as a given mesh. The source still sets the limit: under about 500 px of subject, expect a soft shape. And
+one mesh is deformed for the whole clip, so a subject that changes shape (a transformation) cannot be followed.
+
+**Colour.** A generated mesh has none. Two ways to get it:
+
+- **Your own mesh** (checked with the repo's kangaroo: clip and `kangaroo.glb`, 48 s): textures and UVs are kept.
+- **ActionMeshV2 · Gaussians**, a fourth choice in the dialog: the same motion drives coloured 3D Gaussians
+  (TripoSplat) instead of a mesh. The model decodes them again at every frame, about 262,000 each time, with no link
+  from one frame to the next, so the result is a sequence of ordinary 3DGS files: `<data>\web\<run>\frame_NNNN.ply`
+  (14 MB each) and `frames.json`. It opens in the per-frame player (`web\index.html`, section 6), which reads the PLY
+  files as they are; real-time playback needs about 170 MB/s at 12 fps, so it is for this computer or a wired
+  network. Preview keeps one frame in two, up to 60; Production every frame, up to 150.
+  Measured on the repo's `robot_dance` example (91 frames, RTX 6000 Ada): 2.9 min (models 15 s, Gaussians from the
+  first frame 26 s, motion 60 s, decoding the frames 40 s, export 14 s), **25.3 GB** of GPU memory at most, 1.3 GB
+  on disk.
+
 **Not measured yet:** a clip from the stage, an RTX 5090, and a GPU with less than 20 GB, where the pipeline adds
-`--low_vram` (each model on the GPU only while it is used). ActionMeshV2's second output, Gaussians decoded at every
-frame, is not wired in: about 260k Gaussians per frame with no link from one frame to the next, so it would go through
-the per-frame SOG player (section 6).
+`--low_vram` (each model on the GPU only while it is used).
 
 **The image:** `docker\Dockerfile.amv2` installs torch 2.8 / CUDA 12.8 as the other images do. `diso`, which TripoSG
 needs, builds its CUDA code only when a GPU is visible, which is never the case during `docker build`: the image sets

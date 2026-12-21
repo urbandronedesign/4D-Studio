@@ -14,8 +14,12 @@ local = "/app/models"
 fetch_weights("facebook/ActionMeshV2", local, ["config.json", "LICENSE.txt", "motion_diffusion_model/*", "mesh/*"])
 fetch_weights("facebook/dinov2-large", local, ["*.json", "*.safetensors"])
 fetch_weights("VAST-AI/TripoSG", local)
+# the Gaussian output (ActionMeshV2 · Gaussians): its decoupler and coupler, and TripoSplat (8.5 GB more)
+fetch_weights("facebook/ActionMeshV2", local, ["gaussians/*"])
+fetch_weights("VAST-AI/TripoSplat", local)
 PY
 # BiRefNet, for the subject masks (app/amv2_mask.py); it goes to the Hugging Face cache on the same volume
 python -c "from transformers import AutoModelForImageSegmentation as M; M.from_pretrained('ZhengPeng7/BiRefNet', trust_remote_code=True)"
-touch /app/models/.mesh-ready
+# the markers the app looks for; newer than the weights cache's own, so the next job copies the weights again
+touch /app/models/.mesh-ready /app/models/.gaussians-ready
 echo "ActionMeshV2 weights: ready"

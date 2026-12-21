@@ -50,6 +50,12 @@ const AMV2_PRESETS = {
   fast: { label: 'Fast', stride: 2, maxFrames: 150, minutes: 2, weights: [0.25, 0.7] },
   best: { label: 'Best', stride: 1, maxFrames: 300, minutes: 3, weights: [0.25, 0.7] },
 };
+// The same model's other output: coloured 3D Gaussians, decoded again at every frame (about 260k per frame, 15 MB),
+// so fewer frames are kept.
+const AMV2_GS_PRESETS = {
+  fast: { label: 'Fast', stride: 2, maxFrames: 60, minutes: 3, weights: [0.2, 0.75] },
+  best: { label: 'Best', stride: 1, maxFrames: 150, minutes: 6, weights: [0.2, 0.75] },
+};
 // Presets that need a large GPU: available when the card has `gb` GB in total; usable now when that much is free.
 function presetStatus(p) {
   if (!p.gb) return { available: true, reason: null };
@@ -69,6 +75,9 @@ const PIPELINES = {
     script: 'pipeline_a4d.sh', model: 'model_sh0.s4d', presets: A4D_PRESETS, steps: ['Object', 'Cameras', '4D', 'Packaging'] },
   'actionmeshv2': { label: 'ActionMeshV2', what: 'Any subject, as an animated mesh · experimental', service: 'amv2', profile: 'actionmeshv2',
     script: 'pipeline_amv2.sh', model: 'animated.glb', presets: AMV2_PRESETS, steps: ['Frames', 'Subject', 'Motion', 'Packaging'] },
+  'actionmeshv2-gs': { label: 'ActionMeshV2 · Gaussians', what: 'Any subject, as coloured Gaussians · experimental', service: 'amv2',
+    profile: 'actionmeshv2', script: 'pipeline_amv2.sh', model: 'frames.json', presets: AMV2_GS_PRESETS, representation: 'gaussians',
+    steps: ['Frames', 'Subject', 'Motion', 'Packaging'] },
 };
 const DEFAULT_PIPELINE = '4danyone';
 const pipelineOf = (j) => PIPELINES[j.pipeline] ?? PIPELINES[DEFAULT_PIPELINE];
@@ -79,6 +88,7 @@ const OPTIONAL = {
   '4danything': { image: '4danything:latest', flag: '-With4DAnything',
     weights: ['4danything/checkpoints/4danything/decoder.pt', '4danything/checkpoints/sam3d_objscale/pipeline.yaml'] },
   'actionmeshv2': { image: 'actionmeshv2:latest', flag: '-WithActionMeshV2', weights: ['actionmeshv2/.mesh-ready'] },
+  'actionmeshv2-gs': { image: 'actionmeshv2:latest', flag: '-WithActionMeshV2', weights: ['actionmeshv2/.gaussians-ready'] },
 };
 // The image check runs in the background (docker can take seconds to answer, or hang when Docker Desktop is stopped);
 // callers get the last known answer.
@@ -159,6 +169,7 @@ function progress(j) {
   const step = j.status === 'done' ? 5 : j.status === 'queued' ? 0
     : /Packaging/.test(r.stage) ? 4 : /Fitting|4D fit|Reconstructing|Animating|Generating the mesh/.test(r.stage) ? 3
     : /Generating|depth and cameras|Masking/.test(r.stage) ? 2 : 1;
+  if (pipelineOf(j).representation === 'gaussians') r.stage = String(r.stage).replace('the mesh', 'the Gaussians');
   return { ...r, step };
 }
 // ActionMeshV2: frames, subject masks ([masks] k/n), then video_to_4d.py: its motion model prints a progress bar
@@ -352,7 +363,7 @@ function pump() {
   const run = pl.service === 'a4d'
     ? `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.frames} ${q(j.prompt ?? '')}`
     : pl.service === 'amv2'
-    ? `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.stride} ${p.maxFrames} ${q(j.asset ? `data/source/assets/${j.asset}` : '')}`
+    ? `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.stride} ${p.maxFrames} ${q(j.asset ? `data/source/assets/${j.asset}` : '')} ${pl.representation ?? 'mesh'}`
     : `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.vpl} ${q(p.pitches)} ${p.steps}`;
   const cmd = `cp /app/appsrc/${pl.script} /tmp/pipeline.sh && ${run} >> ${q(`/app/data/${j.run}.log`)} 2>&1`;
   const args = ['compose', ...(pl.profile ? ['--profile', pl.profile] : []), 'run', '-d', '-T', '--name', container(j),
@@ -426,7 +437,7 @@ function library() {
   const known = new Set(jobs.map((j) => j.run));
   const dir = path.join(DATA, 'web');
   const extra = fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && !known.has(d.name) && fs.readdirSync(path.join(dir, d.name)).some((f) => f.endsWith('.s4d') || f === 'animated.glb'))
+    .filter((d) => d.isDirectory() && !known.has(d.name) && fs.readdirSync(path.join(dir, d.name)).some((f) => f.endsWith('.s4d') || f === 'animated.glb' || f === 'frames.json'))
     .map((d) => ({ id: d.name, run: d.name, status: 'done', preset: 'best', external: true,
       example: d.name.startsWith('ex-'), name: d.name.replace(/^ex-/, ''),
       finished: fs.statSync(path.join(dir, d.name)).mtime.toISOString() })) : [];
@@ -462,7 +473,7 @@ const infoCache = new Map();
 function modelInfo(run) {
   const dir = path.join(DATA, 'web', run);
   const file = ['model_sh3.s4d', 'model_sh0.s4d'].map((f) => path.join(dir, f)).find((f) => fs.existsSync(f));
-  if (!file) return meshInfo(run);
+  if (!file) return meshInfo(run) ?? seqInfo(run);
   const key = `${file}:${fs.statSync(file).mtimeMs}`;
   if (infoCache.has(key)) return infoCache.get(key);
   let info = null;
@@ -488,6 +499,16 @@ function meshInfo(run) {
   return { mesh: true, frames: m.frames ?? null, fps: m.fps ?? null, seconds: m.seconds ?? null, vertices: m.vertices ?? null,
     faces: m.faces ?? null, joints: m.joints ?? null, bytes: size, mb: +(size / 1048576).toFixed(1) };
 }
+// A sequence of Gaussian frames (ActionMeshV2 · Gaussians): facts from frames.json, written by app/amv2_export_gs.py.
+function seqInfo(run) {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(DATA, 'web', run, 'frames.json'), 'utf8'));
+    return { seq: true, frames: m.count ?? m.frames.length, fps: m.fps, seconds: m.seconds ?? +(m.frames.length / m.fps).toFixed(2),
+      gaussians: m.gaussians ?? null, bytes: m.bytes ?? null, mb: m.bytes ? +(m.bytes / 1048576).toFixed(0) : null };
+  } catch { return null; }
+}
+const isSeqRun = (run) => fs.existsSync(path.join(DATA, 'web', run, 'frames.json'))
+  && !fs.readdirSync(path.join(DATA, 'web', run)).some((f) => f.endsWith('.s4d'));
 const isMeshRun = (run) => fs.existsSync(path.join(DATA, 'web', run, 'animated.glb'))
   && !fs.readdirSync(path.join(DATA, 'web', run)).some((f) => f.endsWith('.s4d'));
 function eta(j) {
@@ -532,7 +553,7 @@ function jobChoice(url) {
   if (id === '4danything' && prompt) fields.prompt = prompt;
   // ActionMeshV2: a mesh uploaded through /api/asset, to animate instead of one generated from the first frame
   const asset = url.searchParams.get('asset');
-  if (id === 'actionmeshv2' && asset) {
+  if (id === 'actionmeshv2' && asset) {        // (the Gaussians variant takes no asset)
     if (!/^[\w-]+\.(glb|obj)$/.test(asset) || !fs.existsSync(path.join(ASSETS, asset))) return { error: 'The mesh given with the clip was not found: choose it again.' };
     fields.asset = asset;
   }
@@ -695,6 +716,16 @@ http.createServer(async (req, res) => {
       const dir = path.join(DATA, 'web', run);
       if (!fs.existsSync(dir)) return json(res, 404, { error: 'no such run' });
       const mesh = isMeshRun(run);                                // an animated mesh opens in the mesh player
+      if (!mesh && isSeqRun(run)) {                               // Gaussian frames open in the per-frame player
+        if (rest === '' || rest === 'index.html') return sendFile(req, res, path.join(WEB, 'index.html'));
+        if (rest === 'frames.json' || /^frame_\d+\.ply$/.test(rest)) {
+          const f = path.join(dir, rest);
+          if (!fs.existsSync(f)) return json(res, 404, { error: 'no such frame' });
+          res.writeHead(200, { 'Content-Type': rest.endsWith('.json') ? TYPES['.json'] : 'application/octet-stream',
+            'Content-Length': fs.statSync(f).size, 'Cache-Control': rest.endsWith('.json') ? 'no-store' : 'max-age=3600' });
+          return fs.createReadStream(f).pipe(res);
+        }
+      }
       if (rest === '' || rest === 'index.html') return sendFile(req, res, path.join(WEB, mesh ? 'mesh.html' : '4d.html'));
       if (rest === '4d-worker.js') return sendFile(req, res, path.join(WEB, '4d-worker.js'));
       if (rest === 'models.json') {

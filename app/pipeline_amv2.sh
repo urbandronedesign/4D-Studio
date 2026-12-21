@@ -9,6 +9,10 @@
 # Re-running a run skips the steps that already finished.
 set -euo pipefail
 video="$1"; run="$2"; stride="$3"; max_frames="$4"; asset="${5:-}"
+# 6th argument: mesh (animated.glb, the default) or gaussians (coloured 3D Gaussians, one PLY per frame, played as a
+# sequence; no asset of your own in this mode)
+rep="${6:-mesh}"
+if [ "$rep" = gaussians ]; then asset=""; fi
 case "$video" in /*) ;; *) video="/app/$video" ;; esac
 if [ -n "$asset" ]; then case "$asset" in /*) ;; *) asset="/app/$asset" ;; esac; fi
 out="/app/data/actionmeshv2/$run"; web="/app/data/web/$run"
@@ -69,7 +73,8 @@ else
   stamp "DONE masks"
 fi
 
-if [ -f "$out/result/animated.glb" ]; then
+if [ "$rep" = gaussians ]; then done_file="$out/result/gaussians/.done"; else done_file="$out/result/animated.glb"; fi
+if [ -f "$done_file" ]; then
   stamp "SKIP actionmeshv2 (already animated)"
 else
   stage="Animating the mesh"
@@ -79,7 +84,9 @@ else
   # (about 19 GB, 1.5 min), and read from there. The copy is redone when the weights were downloaded again since.
   weights=/app/models
   if [ -d /cache ] && [ -w /cache ]; then
-    for d in facebook/ActionMeshV2 facebook/dinov2-large VAST-AI/TripoSG; do
+    dirs=(facebook/ActionMeshV2 facebook/dinov2-large)
+    if [ "$rep" = gaussians ]; then dirs+=(VAST-AI/TripoSplat); else dirs+=(VAST-AI/TripoSG); fi
+    for d in "${dirs[@]}"; do
       if [ ! -f "/cache/$d/.copied" ] || [ /app/models/.mesh-ready -nt "/cache/$d/.copied" ]; then
         stamp "copying $d to the weights cache"
         rm -rf "/cache/$d"; mkdir -p "/cache/$d"
@@ -90,7 +97,8 @@ else
   fi
   # folders, not repository names: nothing is looked up or downloaded during a job
   args=(--input "$out/frames" --output "$out/result.tmp" --fps "$out_fps" --weights "$weights/facebook/ActionMeshV2"
-        --dinov2 "$weights/facebook/dinov2-large" --triposg "$weights/VAST-AI/TripoSG")
+        --dinov2 "$weights/facebook/dinov2-large" --triposg "$weights/VAST-AI/TripoSG"
+        --triposplat "$weights/VAST-AI/TripoSplat" --representation "$rep")
   if [ -n "$asset" ]; then args+=(--asset "$asset"); fi
   # on a small GPU, keep each model on the GPU only while it is used (same result, slower)
   gpu_mb=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 || echo 0)
@@ -99,12 +107,18 @@ else
   # amv2_run.py is inference/video_to_4d.py with the mesh generated from a tight crop of the first frame
   python /app/appsrc/amv2_run.py "${args[@]}"
   rm -rf "$out/result"; mv "$out/result.tmp" "$out/result"
+  if [ "$rep" = gaussians ]; then touch "$out/result/gaussians/.done"; fi
   stamp "DONE actionmeshv2"
 fi
 
 stage="Packaging for the web"
 stamp "START web export"
 mkdir -p "$web"
-python /app/appsrc/poster_amv2.py "$out" "$web" || echo "poster failed (not fatal)"
-cp "$out/result/animated.glb" "$web/animated.glb.tmp" && mv "$web/animated.glb.tmp" "$web/animated.glb"
+if [ "$rep" = gaussians ]; then
+  # the frames, then frames.json last: the app takes the capture as finished when it sees that file
+  python /app/appsrc/amv2_export_gs.py "$out" "$web"
+else
+  python /app/appsrc/poster_amv2.py "$out" "$web" || echo "poster failed (not fatal)"
+  cp "$out/result/animated.glb" "$web/animated.glb.tmp" && mv "$web/animated.glb.tmp" "$web/animated.glb"
+fi
 stamp "DONE web export"
