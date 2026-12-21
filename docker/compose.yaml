@@ -71,3 +71,9 @@ services:
     volumes:
       - ${FDA_MODELS:?set FDA_MODELS in docker/.env}/actionmeshv2:/app/models
       - ${FDA_DATA:?set FDA_DATA in docker/.env}:/app/data
+      # a copy of the weights on Docker's own disk: the models memory-map them, which is about 90 times slower on a
+      # Windows folder (measured: 172 s against 1.9 s for 6.5 GB). pipeline_amv2.sh fills it on the first job.
+      - amv2-weights:/cache
+
+volumes:
+  amv2-weights:

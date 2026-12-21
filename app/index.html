@@ -534,7 +534,7 @@ function syncPipeline() {
       if (off && radio.checked) document.querySelector('input[name=preset][value=best]').checked = true;
     }
   } else if (id === 'actionmeshv2') {
-    $('fastTime').textContent = `≈ ${p?.fast?.minutes ?? 4} min`; $('bestTime').textContent = `≈ ${p?.best?.minutes ?? 8} min`;
+    $('fastTime').textContent = `≈ ${p?.fast?.minutes ?? 2} min`; $('bestTime').textContent = `≈ ${p?.best?.minutes ?? 3} min`;
     $('fastNote').textContent = `One frame in ${p?.fast?.stride ?? 2}, up to ${p?.fast?.maxFrames ?? 150} frames. Good for checking the mesh and the motion.`;
     $('bestNote').textContent = `Every frame, up to ${p?.best?.maxFrames ?? 300}: the smoothest motion.`;
   } else {

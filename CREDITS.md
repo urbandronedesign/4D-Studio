@@ -26,7 +26,7 @@ This project assembles open work by others. Their licences apply to their parts;
 | [ActionMeshV2](https://github.com/facebookresearch/ActionMeshV2) (Meta Reality Labs, UCL, SpAItial) and [its weights](https://huggingface.co/facebook/ActionMeshV2) · optional | Video → animated mesh | **FAIR Noncommercial Research License** (code, weights and outputs); cloned by the image, not copied here |
 | [TripoSG](https://github.com/VAST-AI-Research/TripoSG) (VAST) · optional | ActionMeshV2's mesh from the first frame, and its mesh VAE | MIT |
 | [DINOv2](https://huggingface.co/facebook/dinov2-large) · optional | ActionMeshV2's video encoder | Apache-2.0 |
-| [diso](https://github.com/SarahWeiii/diso) · optional | mesh extraction inside TripoSG | see repository |
+| [diso](https://github.com/SarahWeiii/diso) · optional | mesh extraction inside TripoSG | **CC BY-NC 4.0** |
 
 Because of the CC BY-NC-SA, GVHMR and SMPL-X terms, the whole pipeline is for **research and personal use only**.
 The optional 4DAnything pipeline adds VGGT-Omega's non-commercial terms: the same rule applies to its results.

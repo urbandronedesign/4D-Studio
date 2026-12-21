@@ -43,10 +43,12 @@ const A4D_PRESETS = {
   max: { label: 'Max', frames: 48, minutes: 45, weights: [0.12, 0.86], gb: 44 },
 };
 // ActionMeshV2 follows every `stride`-th frame of the clip (or of the trimmed part), up to `maxFrames`, 16 at a time,
-// so its time grows with the frame count. The minutes are guesses until a first run on our cards is measured.
+// so its time grows with the frame count. Measured on an RTX 6000 Ada (2026-12-21, its 91-frame alien example): 88 s
+// in all, of which masks 19 s, the mesh from the first frame 11 s and the motion 0.43 s per frame; 18.8 GB of GPU
+// memory at most. The first job also copies the weights to the cache volume (+1.8 min).
 const AMV2_PRESETS = {
-  fast: { label: 'Fast', stride: 2, maxFrames: 150, minutes: 4, weights: [0.25, 0.7] },
-  best: { label: 'Best', stride: 1, maxFrames: 300, minutes: 8, weights: [0.25, 0.7] },
+  fast: { label: 'Fast', stride: 2, maxFrames: 150, minutes: 2, weights: [0.25, 0.7] },
+  best: { label: 'Best', stride: 1, maxFrames: 300, minutes: 3, weights: [0.25, 0.7] },
 };
 // Presets that need a large GPU: available when the card has `gb` GB in total; usable now when that much is free.
 function presetStatus(p) {
@@ -174,7 +176,10 @@ function progressAmv2(j) {
     if (/\[ActionMeshV2\] Node sequence generation/.test(log)) return { pct: Math.round(100 * (wMask + wAnim * 0.95)), stage: 'Animating the mesh · saving' };
     if (m) return { pct: Math.round(100 * (wMask + wAnim * (0.35 + 0.6 * Number(m[1]) / 100))), stage: `Animating the mesh · ${m[1]}%` };
     if (/\[ActionMeshV2\] (Reference generated|Factorization)/.test(log)) return { pct: Math.round(100 * (wMask + wAnim * 0.3)), stage: 'Animating the mesh' };
-    return { pct: Math.round(100 * (wMask + wAnim * 0.05)), stage: j.asset ? 'Animating the mesh' : 'Generating the mesh from the first frame' };
+    // the first job copies about 19 GB of weights to the cache volume (see pipeline_amv2.sh); every job then loads them
+    if (!/\[ActionMeshV2\] (Video|\{Video)/.test(log)) return { pct: Math.round(100 * (wMask + wAnim * 0.1)),
+      stage: /copying .* to the weights cache/.test(log) && !/\[ActionMeshV2\]/.test(log) ? 'Animating the mesh · copying the models (first run only)' : 'Animating the mesh · loading the models' };
+    return { pct: Math.round(100 * (wMask + wAnim * 0.25)), stage: j.asset ? 'Animating the mesh' : 'Generating the mesh from the first frame' };
   }
   const k = last(/\[masks\] (\d+)\/(\d+)/g);
   if (k) return { pct: Math.round(100 * wMask * (0.2 + 0.8 * Number(k[1]) / Number(k[2]))), stage: 'Masking the subject' };
@@ -421,7 +426,7 @@ function library() {
   const known = new Set(jobs.map((j) => j.run));
   const dir = path.join(DATA, 'web');
   const extra = fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && !known.has(d.name) && fs.readdirSync(path.join(dir, d.name)).some((f) => f.endsWith('.s4d')))
+    .filter((d) => d.isDirectory() && !known.has(d.name) && fs.readdirSync(path.join(dir, d.name)).some((f) => f.endsWith('.s4d') || f === 'animated.glb'))
     .map((d) => ({ id: d.name, run: d.name, status: 'done', preset: 'best', external: true,
       example: d.name.startsWith('ex-'), name: d.name.replace(/^ex-/, ''),
       finished: fs.statSync(path.join(dir, d.name)).mtime.toISOString() })) : [];

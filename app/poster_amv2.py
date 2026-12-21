@@ -38,26 +38,22 @@ def render(mesh: trimesh.Trimesh, height: int, yaw=25.0, pitch=10.0, samples=600
     width = int(height * 0.75)
     px = np.round((pv[:, 0] - (lo[0] + hi[0]) / 2) * scale + width / 2).astype(int)
     py = np.round(height / 2 - (pv[:, 1] - (lo[1] + hi[1]) / 2) * scale).astype(int)
-    ok = (px >= 0) & (px < width) & (py >= 0) & (py < height)
-    px, py, z, nv, colors = px[ok], py[ok], pv[ok, 2], nv[ok], colors[ok]
-    order = np.lexsort((z, py * width + px))           # per pixel, the nearest point (largest z) comes last
-    pix = (py * width + px)[order]
-    last = np.r_[pix[1:] != pix[:-1], True]
-    keep = order[last]
     light = np.array([0.35, 0.55, 0.76])
-    shade = 0.35 + 0.65 * np.abs(nv[keep] @ light)     # abs: meshes with flipped faces still read
+    rgb = colors * (0.35 + 0.65 * np.abs(nv @ light))[:, None]     # abs: meshes with flipped faces still read
+    z = pv[:, 2]
+    # every point covers 3x3 pixels, so that no gap between samples lets the far side of the mesh show through
+    src = np.tile(np.arange(len(px)), 9)
+    qx = np.concatenate([px + dx for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
+    qy = np.concatenate([py + dy for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
+    ok = (qx >= 0) & (qx < width) & (qy >= 0) & (qy < height)
+    src, pix = src[ok], (qy * width + qx)[ok]
+    order = np.lexsort((z[src], pix))                  # per pixel, the nearest point (largest z) comes last
+    pix, src = pix[order], src[order]
+    last = np.r_[pix[1:] != pix[:-1], True]
     img = np.zeros((height * width, 4))
-    img[pix[last], :3] = colors[keep] * shade[:, None]
+    img[pix[last], :3] = rgb[src[last]]
     img[pix[last], 3] = 1
-    img = img.reshape(height, width, 4)
-    # close the pinholes between samples: a transparent pixel takes the mean of its opaque neighbours
-    alpha = img[..., 3]
-    pad = np.pad(img, ((1, 1), (1, 1), (0, 0)))
-    acc = sum(pad[1 + dy:1 + dy + height, 1 + dx:1 + dx + width] for dy in (-1, 0, 1) for dx in (-1, 0, 1))
-    fill = (alpha == 0) & (acc[..., 3] >= 5)
-    img[fill, :3] = acc[fill, :3] / acc[fill, 3:4]
-    img[fill, 3] = 1
-    return (img.clip(0, 1) * 255 + 0.5).astype(np.uint8)
+    return (img.reshape(height, width, 4).clip(0, 1) * 255 + 0.5).astype(np.uint8)
 
 
 def main():

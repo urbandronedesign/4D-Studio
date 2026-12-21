@@ -74,7 +74,23 @@ if [ -f "$out/result/animated.glb" ]; then
 else
   stage="Animating the mesh"
   stamp "START actionmeshv2"
-  args=(--input "$out/frames" --output "$out/result.tmp" --fps "$out_fps" --local_dir /app/models)
+  # The weights are memory-mapped when loaded, which is very slow on the models folder (a Windows folder seen from
+  # the container): 5.6 min of a 6.5 min job, measured. They are copied once to /cache, a volume on Docker's own disk
+  # (about 19 GB, 1.5 min), and read from there. The copy is redone when the weights were downloaded again since.
+  weights=/app/models
+  if [ -d /cache ] && [ -w /cache ]; then
+    for d in facebook/ActionMeshV2 facebook/dinov2-large VAST-AI/TripoSG; do
+      if [ ! -f "/cache/$d/.copied" ] || [ /app/models/.mesh-ready -nt "/cache/$d/.copied" ]; then
+        stamp "copying $d to the weights cache"
+        rm -rf "/cache/$d"; mkdir -p "/cache/$d"
+        cp -r "/app/models/$d/." "/cache/$d/" && touch "/cache/$d/.copied"
+      fi
+    done
+    weights=/cache
+  fi
+  # folders, not repository names: nothing is looked up or downloaded during a job
+  args=(--input "$out/frames" --output "$out/result.tmp" --fps "$out_fps" --weights "$weights/facebook/ActionMeshV2"
+        --dinov2 "$weights/facebook/dinov2-large" --triposg "$weights/VAST-AI/TripoSG")
   if [ -n "$asset" ]; then args+=(--asset "$asset"); fi
   # on a small GPU, keep each model on the GPU only while it is used (same result, slower)
   gpu_mb=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 || echo 0)

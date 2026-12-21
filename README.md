@@ -183,7 +183,7 @@ New capture dialog offers it as a third **Pipeline**.
 **Install** (on top of a normal setup; `-Only` skips the steps of the normal setup):
 
 ```powershell
-.\setup.ps1 -Only -WithActionMeshV2     # builds the amv2 image, then downloads about 20 GB of weights into <models>\actionmeshv2
+.\setup.ps1 -Only -WithActionMeshV2     # builds the amv2 image (30 GB), then downloads 19 GB of weights into <models>\actionmeshv2
 ```
 
 None of the weights is gated, so no Hugging Face token is asked for.
@@ -199,14 +199,35 @@ loaded: it only handles flat backgrounds, and its licence is non-commercial.
 right-drag or shift-drag to pan, wheel to zoom; Space plays or pauses, ←/→ step one frame, L loop, W wireframe, R reset
 view, F fullscreen. It uses the PlayCanvas engine, loaded from a CDN as the SOG player does.
 
-**Not measured yet:** GPU memory and time on our cards (ActionMeshV2 publishes neither; its project page gives 8 s for a
-clip it does not describe). On a GPU with less than 20 GB the pipeline adds `--low_vram`, which keeps each model on the
-GPU only while it is used. Its second output, Gaussians decoded at every frame, is not wired in: about 260k Gaussians
-per frame with no link from one frame to the next, so it would go through the per-frame SOG player (section 6).
+**Measured** (2026-12-21, RTX 6000 Ada, ActionMeshV2's own `alien` example: 91 frames at 12 fps, through the app):
+
+- frames and subject masks: 21 s;
+- loading the models: 8 s;
+- the mesh from the first frame: 11 s;
+- the motion: 39 s (0.43 s per frame);
+- saving, export and poster: 9 s;
+- in all **88 s**, with at most **18.8 GB** of GPU memory.
+
+The result has 99,970 faces and 1,025 joints, and weighs 5.9 MB. Preview (one frame in two, so 46 frames) gives 4.7 MB.
+
+**The weights cache.** The models memory-map their weights, which is very slow on the models folder as the container
+sees it: the same job took 6.9 min, 5.6 of them loading (one 6.5 GB file: 172 s, against 1.9 s from Docker's own
+disk). So the first job copies the weights (19 GB, 1.8 min) into a Docker volume, `docker_amv2-weights`, and every job
+reads them there. The copy is redone after the weights are downloaded again. To free the space:
+`docker volume rm docker_amv2-weights`.
+
+**Not measured yet:** a clip from the stage, an RTX 5090, and a GPU with less than 20 GB, where the pipeline adds
+`--low_vram` (each model on the GPU only while it is used). ActionMeshV2's second output, Gaussians decoded at every
+frame, is not wired in: about 260k Gaussians per frame with no link from one frame to the next, so it would go through
+the per-frame SOG player (section 6).
+
+**The image:** `docker\Dockerfile.amv2` installs torch 2.8 / CUDA 12.8 as the other images do. `diso`, which TripoSG
+needs, builds its CUDA code only when a GPU is visible, which is never the case during `docker build`: the image sets
+`FORCE_CUDA=1` for it.
 
 **Licences:** ActionMeshV2's code and weights are under the FAIR Noncommercial Research License, which also covers what
-it produces; the image clones the code at a fixed commit and none of it is copied here. TripoSG is MIT. The result is
-for research and teaching use. See [CREDITS.md](CREDITS.md).
+it produces; the image clones the code at a fixed commit and none of it is copied here. TripoSG is MIT; `diso` is
+CC BY-NC 4.0. The result is for research and teaching use. See [CREDITS.md](CREDITS.md).
 
 ---
 

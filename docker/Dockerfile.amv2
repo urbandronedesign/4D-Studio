@@ -19,7 +19,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH \
     HF_HOME=/app/models/.hf-cache \
-    TORCH_HOME=/app/models/.torch
+    TORCH_HOME=/app/models/.torch \
+    CUDA_HOME=/usr/local/cuda \
+    CPATH=/usr/local/cuda/include \
+    LIBRARY_PATH=/usr/local/cuda/lib64
+# CUDA_HOME, CPATH and LIBRARY_PATH: so that builds find CUDA's headers and libraries whatever their build script does.
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git ca-certificates curl ffmpeg ninja-build build-essential \
@@ -42,9 +46,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && uv pip install -r requirements.txt setuptools wheel \
     && uv pip install --no-deps -e .
 
-# diso (mesh extraction, used by TripoSG) compiles against the installed PyTorch.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install diso --no-build-isolation
+# diso (mesh extraction, used by TripoSG) compiles against the installed PyTorch. Its setup.py builds the CUDA
+# sources only when a GPU is visible, which is never the case during `docker build`: without FORCE_CUDA=1 it compiles
+# a CPU-only module that fails at import ("undefined symbol ... CUDualMC"). --no-cache: uv would otherwise reuse a
+# wheel built without it.
+RUN FORCE_CUDA=1 uv pip install --no-cache diso==0.1.4 --no-build-isolation
 
 # For 4D Studio's own steps: BiRefNet's model code (subject masks, app/amv2_mask.py) needs timm and kornia.
 RUN --mount=type=cache,target=/root/.cache/uv \
