@@ -47,3 +47,27 @@ services:
     volumes:
       - ${FDA_MODELS:?set FDA_MODELS in docker/.env}/4danything:/app/models
       - ${FDA_DATA:?set FDA_DATA in docker/.env}:/app/data
+
+  # Optional third pipeline: ActionMeshV2 (any subject, as an animated mesh). Only built and run with the
+  # "actionmeshv2" profile (setup.ps1 -WithActionMeshV2).
+  amv2:
+    profiles: ["actionmeshv2"]
+    image: actionmeshv2:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.amv2
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    shm_size: "16gb"
+    environment:
+      PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+    stdin_open: true
+    tty: true
+    volumes:
+      - ${FDA_MODELS:?set FDA_MODELS in docker/.env}/actionmeshv2:/app/models
+      - ${FDA_DATA:?set FDA_DATA in docker/.env}:/app/data

@@ -13,6 +13,8 @@ It is a small local app (Node, no dependencies) around [4DAnyone](https://github
 plus a custom WebGL2 player that evaluates the whole 4D model in the browser.
 An optional second pipeline, [4DAnything](https://github.com/nathalie000/4DAnything), handles **any single object**
 (an animal, a prop, a vehicle) instead of a person: each capture chooses one or the other (section 2b).
+An optional third one, [ActionMeshV2](https://github.com/facebookresearch/ActionMeshV2), gives an **animated mesh**
+(a GLB file for Blender or a game engine) instead of Gaussians (section 2c).
 Timings are for an RTX 5090.
 
 > **Licence warning:** several components (Wan2.2 Turbo LoRA: CC BY-NC-SA, GVHMR, SMPL-X) are **non-commercial**.
@@ -162,14 +164,60 @@ is FAIR Noncommercial Research. As with 4DAnyone, the result is for research and
 
 ---
 
+## 2c. Optional: ActionMeshV2, for an animated mesh
+
+[ActionMeshV2](https://github.com/facebookresearch/ActionMeshV2) (Meta Reality Labs, UCL, 2026) makes a 3D mesh of the
+subject from the first frame, then moves it to follow the video, 16 frames at a time, with no limit on the length. The
+result is not a Gaussian splat but one file, `animated.glb`: a mesh with a glTF skin (1,024 joints) and its animation,
+which opens in Blender and in glTF viewers. It is optional: nothing changes until it is installed. Once installed, the
+New capture dialog offers it as a third **Pipeline**.
+
+| | ActionMeshV2 (optional, experimental) |
+|---|---|
+| Subject | any single subject that stands out from its background, whole in frame the whole time |
+| Frames | every frame (Production, up to 300) or one in two (Preview, up to 150) of the clip or of the part kept; at least 16 |
+| Result | `animated.glb`, played in the app's mesh player and downloadable from the card's menu (**Download GLB**) |
+| Texture | none on a generated mesh (TripoSG makes the shape only). Give **your own mesh** (GLB or OBJ) in the dialog to keep its topology, UVs and textures: it must be posed as the first frame used, Y up |
+| Container | `amv2` (profile `actionmeshv2`, image `actionmeshv2:latest`) |
+
+**Install** (on top of a normal setup; `-Only` skips the steps of the normal setup):
+
+```powershell
+.\setup.ps1 -Only -WithActionMeshV2     # builds the amv2 image, then downloads about 20 GB of weights into <models>\actionmeshv2
+```
+
+None of the weights is gated, so no Hugging Face token is asked for.
+
+**How it runs:** `[TRIM_IN=<s> TRIM_OUT=<s>] app\pipeline_amv2.sh <video> <run> <stride> <max frames> [mesh]` in the `amv2`
+container extracts the frames (long side at most 1280 px), cuts the subject out of each with BiRefNet
+(`app\amv2_mask.py`, which writes RGBA frames), and runs ActionMeshV2's `inference/video_to_4d.py` on them.
+`app\poster_amv2.py` then renders the poster and writes `mesh.json` (frames, fps, vertices, faces) beside the GLB in
+`<data>\web\<run>\`. Retry skips the steps already done. ActionMeshV2's own background removal (RMBG-1.4) is never
+loaded: it only handles flat backgrounds, and its licence is non-commercial.
+
+**The mesh player** (`web\mesh.html`, served at the same address as the 4D player for a mesh capture): drag to orbit,
+right-drag or shift-drag to pan, wheel to zoom; Space plays or pauses, ←/→ step one frame, L loop, W wireframe, R reset
+view, F fullscreen. It uses the PlayCanvas engine, loaded from a CDN as the SOG player does.
+
+**Not measured yet:** GPU memory and time on our cards (ActionMeshV2 publishes neither; its project page gives 8 s for a
+clip it does not describe). On a GPU with less than 20 GB the pipeline adds `--low_vram`, which keeps each model on the
+GPU only while it is used. Its second output, Gaussians decoded at every frame, is not wired in: about 260k Gaussians
+per frame with no link from one frame to the next, so it would go through the per-frame SOG player (section 6).
+
+**Licences:** ActionMeshV2's code and weights are under the FAIR Noncommercial Research License, which also covers what
+it produces; the image clones the code at a fixed commit and none of it is copied here. TripoSG is MIT. The result is
+for research and teaching use. See [CREDITS.md](CREDITS.md).
+
+---
+
 ## 3. Repository layout
 
 | Path | What |
 |---|---|
 | `setup.ps1` | one-time setup (above) |
-| `app\` | the app: `server.mjs` (API, job queue, static files), `index.html` (UI), `pipeline.sh`, `poster.py`, `examples.sh`, `examples.json`, `start.ps1`; for 4DAnything: `pipeline_a4d.sh`, `poster_a4d.py`, `a4d_weights.sh` |
-| `web\` | the 4D player (`4d.html`, `4d-worker.js`), the exporters `export_4d.py` (4DAnyone) and `export_a4d.py` (4DAnything, tested by `test_export_a4d.py`), the SOG player (`index.html`), the standalone server `serve.mjs`, helper scripts, `fidelity\` checks |
-| `docker\` | `Dockerfile`, `Dockerfile.a4d` (optional), `compose.yaml` (services `fdanyone` and, with the `4danything` profile, `a4d`), `.env.example`, `config.ps1` (reads `.env` for the PowerShell scripts) |
+| `app\` | the app: `server.mjs` (API, job queue, static files), `index.html` (UI), `pipeline.sh`, `poster.py`, `examples.sh`, `examples.json`, `start.ps1`; for 4DAnything: `pipeline_a4d.sh`, `poster_a4d.py`, `a4d_weights.sh`; for ActionMeshV2: `pipeline_amv2.sh`, `amv2_mask.py`, `poster_amv2.py`, `amv2_weights.sh` |
+| `web\` | the 4D player (`4d.html`, `4d-worker.js`), the mesh player (`mesh.html`, tested by `check_mesh.mjs`), the exporters `export_4d.py` (4DAnyone) and `export_a4d.py` (4DAnything, tested by `test_export_a4d.py`), the SOG player (`index.html`), the standalone server `serve.mjs`, helper scripts, `fidelity\` checks |
+| `docker\` | `Dockerfile`, `Dockerfile.a4d` and `Dockerfile.amv2` (optional), `compose.yaml` (services `fdanyone` and, with the `4danything` and `actionmeshv2` profiles, `a4d` and `amv2`), `.env.example`, `config.ps1` (reads `.env` for the PowerShell scripts) |
 | `lichtfeld\` | optional per-frame 3DGS scripts for LichtFeld Studio |
 | `CREDITS.md` | every borrowed component and its licence |
 
@@ -184,6 +232,9 @@ Data folders for a run called `<run>`:
 | `<data>\4danyone\<run>\` | synthetic multi-view videos |
 | `<data>\4dgs\<run>\checkpoints\latest.npz` | the 4DGS model (about 30 MB) |
 | `<data>\4danything\<run>\precompute\`, `recon\` | 4DAnything jobs: frames, masks, cameras; per-frame Gaussians |
+| `<data>\actionmeshv2\<run>\input\`, `frames\`, `result\` | ActionMeshV2 jobs: frames, the same with the subject cut out, `animated.glb` and `nodes.npz` |
+| `<data>\web\<run>\animated.glb`, `mesh.json` | ActionMeshV2: the animated mesh and its facts |
+| `<data>\source\assets\` | meshes given to ActionMeshV2 to animate |
 | `<data>\<run>.log` | the job log |
 | `<data>\web\<run>\model_sh{3,1}.s4d(.gz)`, `poster.webp` | streamable 4D models and poster |
 | `<data>\app\jobs.json` | the app's job list |
@@ -387,6 +438,13 @@ The 4DAnything exporter has its own check, which needs only numpy (no GPU, no Do
 ```powershell
 python web\test_export_a4d.py                      # synthetic clip, both layouts: positions, cameras, covariances, no gaps in time
 python web\test_export_a4d.py --visual --keep out  # also writes out\model_sh0.s4d, a coloured shell to open in the player
+```
+
+The mesh player has one too (Node and Edge or Chrome, no GPU job): it writes a skinned mesh with as many joints as
+ActionMeshV2's, opens it in the headless browser and checks that it loads, has its joints and moves.
+
+```powershell
+node web\check_mesh.mjs                            # 1,024 joints, 48 frames; --glb <file> checks a real animated.glb
 ```
 
 ---

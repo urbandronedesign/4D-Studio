@@ -1,8 +1,9 @@
 // 4D app server: upload a video, turn it into a streamable 4D Gaussian model, play it. No dependencies.
 //   node server.mjs [port=7870] [host=127.0.0.1]
 // Jobs run one at a time in a Docker container and are kept in <FDA_DATA>/app/jobs.json. Each job names its pipeline:
-// 4DAnyone (one person: pipeline.sh in the fdanyone service, the default) or 4DAnything (any single object:
-// pipeline_a4d.sh in the a4d service, optional, see README).
+// 4DAnyone (one person: pipeline.sh in the fdanyone service, the default), 4DAnything (any single object:
+// pipeline_a4d.sh in the a4d service, optional) or ActionMeshV2 (any subject as an animated mesh: pipeline_amv2.sh in
+// the amv2 service, optional). See README.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +25,7 @@ const MODELS_ROOT = process.env.FDA_MODELS ?? fromEnvFile('FDA_MODELS');     // 
 const WEB = path.join(ROOT, 'web');
 const DOCKER = path.join(ROOT, 'docker');
 const UPLOADS = path.join(DATA, 'source', 'uploads');
+const ASSETS = path.join(DATA, 'source', 'assets');             // meshes given to ActionMeshV2 to animate
 const STATE = path.join(DATA, 'app', 'jobs.json');
 const [portArg = '7870', host = '127.0.0.1'] = process.argv.slice(2);
 
@@ -39,6 +41,12 @@ const A4D_PRESETS = {
   fast: { label: 'Fast', frames: 24, minutes: 12, weights: [0.18, 0.8] },
   best: { label: 'Best', frames: 32, minutes: 25, weights: [0.18, 0.8] },
   max: { label: 'Max', frames: 48, minutes: 45, weights: [0.12, 0.86], gb: 44 },
+};
+// ActionMeshV2 follows every `stride`-th frame of the clip (or of the trimmed part), up to `maxFrames`, 16 at a time,
+// so its time grows with the frame count. The minutes are guesses until a first run on our cards is measured.
+const AMV2_PRESETS = {
+  fast: { label: 'Fast', stride: 2, maxFrames: 150, minutes: 4, weights: [0.25, 0.7] },
+  best: { label: 'Best', stride: 1, maxFrames: 300, minutes: 8, weights: [0.25, 0.7] },
 };
 // Presets that need a large GPU: available when the card has `gb` GB in total; usable now when that much is free.
 function presetStatus(p) {
@@ -57,39 +65,50 @@ const PIPELINES = {
     model: 'model_sh3.s4d', presets: PRESETS, steps: ['Tracking', 'Views', '4D fit', 'Packaging'] },
   '4danything': { label: '4DAnything', what: 'Any single object · experimental', service: 'a4d', profile: '4danything',
     script: 'pipeline_a4d.sh', model: 'model_sh0.s4d', presets: A4D_PRESETS, steps: ['Object', 'Cameras', '4D', 'Packaging'] },
+  'actionmeshv2': { label: 'ActionMeshV2', what: 'Any subject, as an animated mesh · experimental', service: 'amv2', profile: 'actionmeshv2',
+    script: 'pipeline_amv2.sh', model: 'animated.glb', presets: AMV2_PRESETS, steps: ['Frames', 'Subject', 'Motion', 'Packaging'] },
 };
 const DEFAULT_PIPELINE = '4danyone';
 const pipelineOf = (j) => PIPELINES[j.pipeline] ?? PIPELINES[DEFAULT_PIPELINE];
 const presetOf = (j) => pipelineOf(j).presets[j.preset] ?? pipelineOf(j).presets.fast;
-// 4DAnything is optional: usable once its image is built and its weights are downloaded (setup.ps1 -With4DAnything).
+// 4DAnything and ActionMeshV2 are optional: each is usable once its image is built and its weights are downloaded
+// (setup.ps1 -With4DAnything, -WithActionMeshV2). `weights` are files under the models folder that mark a finished download.
+const OPTIONAL = {
+  '4danything': { image: '4danything:latest', flag: '-With4DAnything',
+    weights: ['4danything/checkpoints/4danything/decoder.pt', '4danything/checkpoints/sam3d_objscale/pipeline.yaml'] },
+  'actionmeshv2': { image: 'actionmeshv2:latest', flag: '-WithActionMeshV2', weights: ['actionmeshv2/.mesh-ready'] },
+};
 // The image check runs in the background (docker can take seconds to answer, or hang when Docker Desktop is stopped);
 // callers get the last known answer.
-let a4d = { image: null, docker: true, checking: false, t: 0 };
-function checkA4dImage() {
-  if (a4d.checking || Date.now() - a4d.t < 30000) return;
-  a4d.checking = true;
-  const p = spawn('docker', ['image', 'inspect', '-f', '{{.Id}}', '4danything:latest'], { windowsHide: true });
+const imageState = {};
+function checkImage(image) {
+  const s = imageState[image] ??= { image: null, docker: true, checking: false, t: 0 };
+  if (s.checking || Date.now() - s.t < 30000) return s;
+  s.checking = true;
+  const p = spawn('docker', ['image', 'inspect', '-f', '{{.Id}}', image], { windowsHide: true });
   let err = '';
   p.stderr.on('data', (d) => { err += d; });
   const done = (code) => {
-    a4d = { image: code === 0, docker: !/error during connect|Cannot connect to the Docker daemon|dockerDesktopLinuxEngine/.test(err),
-      checking: false, t: Date.now() };
+    if (!s.checking) return;
+    Object.assign(s, { image: code === 0, checking: false, t: Date.now(),
+      docker: !/error during connect|Cannot connect to the Docker daemon|dockerDesktopLinuxEngine/.test(err) });
   };
   p.on('error', () => done(-1));
   p.on('close', done);
-  setTimeout(() => { if (a4d.checking) { p.kill(); done(-1); } }, 15000);
+  setTimeout(() => { if (s.checking) { p.kill(); done(-1); } }, 15000);
+  return s;
 }
-function a4dStatus() {
-  checkA4dImage();
-  const ck = MODELS_ROOT ? path.join(path.resolve(MODELS_ROOT), '4danything', 'checkpoints') : null;
-  const weights = Boolean(ck && fs.existsSync(path.join(ck, '4danything', 'decoder.pt')) && fs.existsSync(path.join(ck, 'sam3d_objscale', 'pipeline.yaml')));
-  if (weights && a4d.image) return { available: true, reason: null };
-  if (weights && a4d.image === null) return { available: false, reason: 'Checking the 4DAnything install…' };
-  if (weights && !a4d.docker) return { available: false, reason: 'Docker Desktop is not running.' };
-  const missing = [a4d.image === false && 'image not built', !weights && 'weights missing'].filter(Boolean).join(', ');
-  return { available: false, reason: `Not installed on this computer: run  .\\setup.ps1 -With4DAnything  (${missing}).` };
+function pipelineStatus(id) {
+  const opt = OPTIONAL[id];
+  if (!opt) return { available: true, reason: null };
+  const s = checkImage(opt.image), label = PIPELINES[id].label;
+  const weights = Boolean(MODELS_ROOT) && opt.weights.every((f) => fs.existsSync(path.join(path.resolve(MODELS_ROOT), f)));
+  if (weights && s.image) return { available: true, reason: null };
+  if (weights && s.image === null) return { available: false, reason: `Checking the ${label} install…` };
+  if (weights && !s.docker) return { available: false, reason: 'Docker Desktop is not running.' };
+  const missing = [s.image === false && 'image not built', !weights && 'weights missing'].filter(Boolean).join(', ');
+  return { available: false, reason: `Not installed on this computer: run  .\\setup.ps1 ${opt.flag}  (${missing}).` };
 }
-const pipelineStatus = (id) => (id === '4danything' ? a4dStatus() : { available: true, reason: null });
 function pipelinesInfo() {
   return Object.fromEntries(Object.entries(PIPELINES).map(([id, p]) => [id, { label: p.label, what: p.what, steps: p.steps,
     presets: Object.fromEntries(Object.entries(p.presets).map(([k, v]) => [k, { ...v, ...presetStatus(v) }])),
@@ -133,10 +152,34 @@ function tailText(file, bytes = 65536) {
 }
 // Stages shown in the UI: 0 queued, 1 body tracking, 2 views, 3 4D fit, 4 packaging, 5 ready.
 function progress(j) {
-  const r = pipelineOf(j).service === 'a4d' ? progressA4d(j) : progressRaw(j);
+  const service = pipelineOf(j).service;
+  const r = service === 'a4d' ? progressA4d(j) : service === 'amv2' ? progressAmv2(j) : progressRaw(j);
   const step = j.status === 'done' ? 5 : j.status === 'queued' ? 0
-    : /Packaging/.test(r.stage) ? 4 : /Fitting|4D fit|Reconstructing/.test(r.stage) ? 3 : /Generating|depth and cameras/.test(r.stage) ? 2 : 1;
+    : /Packaging/.test(r.stage) ? 4 : /Fitting|4D fit|Reconstructing|Animating|Generating the mesh/.test(r.stage) ? 3
+    : /Generating|depth and cameras|Masking/.test(r.stage) ? 2 : 1;
   return { ...r, step };
+}
+// ActionMeshV2: frames, subject masks ([masks] k/n), then video_to_4d.py: its motion model prints a progress bar
+// ("Motion diffusion:  45%"), and each of its stages one line when it ends.
+function progressAmv2(j) {
+  const [wMask, wAnim] = presetOf(j).weights;
+  if (j.status === 'done') return { pct: 100, stage: 'Ready' };
+  if (j.status === 'queued') return { pct: 0, stage: j.note ?? 'Waiting for the GPU' };
+  if (j.status !== 'running') return { pct: j.pct ?? 0, stage: j.error ?? j.status };
+  const log = tailText(logOf(j)).replace(/\x1b\[[0-9;]*m/g, '');
+  const last = (re) => [...log.split(/[\r\n]/).join('\n').matchAll(re)].pop();
+  if (/START web export/.test(log)) return { pct: 99, stage: 'Packaging for the web' };
+  if (/START actionmeshv2/.test(log)) {
+    const m = last(/Motion diffusion:\s+(\d+)%/g);
+    if (/\[ActionMeshV2\] Node sequence generation/.test(log)) return { pct: Math.round(100 * (wMask + wAnim * 0.95)), stage: 'Animating the mesh · saving' };
+    if (m) return { pct: Math.round(100 * (wMask + wAnim * (0.35 + 0.6 * Number(m[1]) / 100))), stage: `Animating the mesh · ${m[1]}%` };
+    if (/\[ActionMeshV2\] (Reference generated|Factorization)/.test(log)) return { pct: Math.round(100 * (wMask + wAnim * 0.3)), stage: 'Animating the mesh' };
+    return { pct: Math.round(100 * (wMask + wAnim * 0.05)), stage: j.asset ? 'Animating the mesh' : 'Generating the mesh from the first frame' };
+  }
+  const k = last(/\[masks\] (\d+)\/(\d+)/g);
+  if (k) return { pct: Math.round(100 * wMask * (0.2 + 0.8 * Number(k[1]) / Number(k[2]))), stage: 'Masking the subject' };
+  if (/START masks/.test(log)) return { pct: Math.round(100 * wMask * 0.15), stage: 'Masking the subject' };
+  return { pct: 1, stage: 'Extracting the frames' };
 }
 // 4DAnything: precompute (object masks, then depth and cameras), one reconstruction pass, export. Read from the log
 // lines its scripts print ([precompute] …, [4danything] …) and the pipeline's own START lines.
@@ -201,6 +244,8 @@ const HINTS = [
     'The video has an uneven frame rate (common for generated, edited or screen-recorded clips). Re-encode it to a constant frame rate and upload it again, for example:  ffmpeg -i in.mp4 -vf fps=30 -c:v libx264 -crf 16 out.mp4'],
   [/(CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|CUDA error: out of memory)[\s\S]*FAILED during: (Reconstructing in 4D|Finding the object)/,
     'The GPU ran out of memory. 4DAnything needs more memory with more frames and with larger objects: close other programs using the GPU (ComfyUI keeps models loaded) and Retry, or start the clip again with a lower quality (Production uses 32 frames, Preview 24).'],
+  [/(CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|CUDA error: out of memory)[\s\S]*FAILED during: (Animating the mesh|Masking the subject)/,
+    'The GPU ran out of memory. Close other programs using the GPU (ComfyUI keeps models loaded, even after its window is closed) and Retry. A shorter part of the clip, or Preview, also needs less.'],
   [/CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|CUDA error: out of memory/,
     'The GPU ran out of memory. Another program is probably using it (for example ComfyUI keeps models loaded): unload or close it and Retry. The view stage needs about 24-30 GB.'],
   [/at least 4\.1 s is needed/, 'The clip is too short: 4DAnyone needs 121 frames, which is at least 4.1 s at 30 fps.'],
@@ -220,6 +265,14 @@ const HINTS = [
   [/no object found|empty mask|No object detected|masks are empty/i,
     '4DAnything found no object to follow. Name it in the Object field (for example "dog"), or use a clip where one object stands out clearly.'],
   [/clip is too short for 4DAnything/, 'The clip has too few frames: 4DAnything needs at least 8.'],
+  // ActionMeshV2
+  [/no such service: amv2|pull access denied for actionmeshv2|actionmeshv2:latest.*not found|No such image: actionmeshv2/,
+    'The ActionMeshV2 image is not built. Run  .\\setup.ps1 -WithActionMeshV2  and Retry.'],
+  [/clip is too short for ActionMeshV2/, 'The clip has too few frames: ActionMeshV2 needs at least 16 (32 in the source clip with Preview, which keeps one frame in two).'],
+  [/no subject found in frame|a frame has an empty alpha mask|mask covers the whole of frame/,
+    'The subject could not be cut out of its background in at least one frame. Use a clip where one subject stands out clearly and stays in frame, against a plain background if possible.'],
+  [/not a 3D Gaussian splatting PLY|cannot load .*\.(glb|obj)|no such file: .*source\/assets/i,
+    'The mesh given with the clip could not be read. Use a GLB or OBJ file, Y up, posed as the first frame of the part of the clip that is used.'],
 ];
 function diagnose(j, exitCode = j.exitCode) {
   const lines = attemptLines(j);
@@ -242,6 +295,7 @@ function diagnose(j, exitCode = j.exitCode) {
   const started = [...lines].reverse().find((l) => / START /.test(l)) ?? '';
   const stage = failed ?? (/web export/.test(started) ? 'Packaging for the web' : /4DGS fit/.test(started) ? '4D fit'
     : /START 4danything/.test(started) ? 'Reconstructing in 4D' : /START precompute/.test(started) ? 'Finding the object'
+    : /START actionmeshv2/.test(started) ? 'Animating the mesh' : /START masks/.test(started) ? 'Masking the subject'
     : /Generate \d+ target views/.test(all) ? 'Generating views' : /START inference/.test(started) ? 'Tracking the body'
     : lines.length ? 'Checking the video' : 'Starting');
   return { summary: summary.slice(0, 600), stage, hint, exitCode: exitCode ?? null,
@@ -292,6 +346,8 @@ function pump() {
   const trim = j.trim ? `TRIM_IN=${Number(j.trim[0])} TRIM_OUT=${Number(j.trim[1])} ` : '';
   const run = pl.service === 'a4d'
     ? `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.frames} ${q(j.prompt ?? '')}`
+    : pl.service === 'amv2'
+    ? `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.stride} ${p.maxFrames} ${q(j.asset ? `data/source/assets/${j.asset}` : '')}`
     : `${trim}bash /tmp/pipeline.sh ${q(src)} ${q(j.run)} ${p.vpl} ${q(p.pitches)} ${p.steps}`;
   const cmd = `cp /app/appsrc/${pl.script} /tmp/pipeline.sh && ${run} >> ${q(`/app/data/${j.run}.log`)} 2>&1`;
   const args = ['compose', ...(pl.profile ? ['--profile', pl.profile] : []), 'run', '-d', '-T', '--name', container(j),
@@ -401,7 +457,7 @@ const infoCache = new Map();
 function modelInfo(run) {
   const dir = path.join(DATA, 'web', run);
   const file = ['model_sh3.s4d', 'model_sh0.s4d'].map((f) => path.join(dir, f)).find((f) => fs.existsSync(f));
-  if (!file) return null;
+  if (!file) return meshInfo(run);
   const key = `${file}:${fs.statSync(file).mtimeMs}`;
   if (infoCache.has(key)) return infoCache.get(key);
   let info = null;
@@ -417,6 +473,18 @@ function modelInfo(run) {
   infoCache.set(key, info);
   return info;
 }
+// An animated mesh (ActionMeshV2): facts from mesh.json, written beside animated.glb by app/poster_amv2.py.
+function meshInfo(run) {
+  const dir = path.join(DATA, 'web', run), glb = path.join(dir, 'animated.glb');
+  if (!fs.existsSync(glb)) return null;
+  const size = fs.statSync(glb).size;
+  let m = {};
+  try { m = JSON.parse(fs.readFileSync(path.join(dir, 'mesh.json'), 'utf8')); } catch { /* the poster step failed: the file alone */ }
+  return { mesh: true, frames: m.frames ?? null, fps: m.fps ?? null, seconds: m.seconds ?? null, vertices: m.vertices ?? null,
+    faces: m.faces ?? null, joints: m.joints ?? null, bytes: size, mb: +(size / 1048576).toFixed(1) };
+}
+const isMeshRun = (run) => fs.existsSync(path.join(DATA, 'web', run, 'animated.glb'))
+  && !fs.readdirSync(path.join(DATA, 'web', run)).some((f) => f.endsWith('.s4d'));
 function eta(j) {
   if (j.status !== 'running' || !j.started) return null;
   const pct = progress(j).pct, mins = (Date.now() - Date.parse(j.started)) / 60000;
@@ -457,11 +525,18 @@ function jobChoice(url) {
   if (id !== DEFAULT_PIPELINE) fields.pipeline = id;
   const prompt = String(url.searchParams.get('prompt') ?? '').replace(/[^\p{L}\p{N} ,.'-]/gu, '').trim().slice(0, 60);
   if (id === '4danything' && prompt) fields.prompt = prompt;
+  // ActionMeshV2: a mesh uploaded through /api/asset, to animate instead of one generated from the first frame
+  const asset = url.searchParams.get('asset');
+  if (id === 'actionmeshv2' && asset) {
+    if (!/^[\w-]+\.(glb|obj)$/.test(asset) || !fs.existsSync(path.join(ASSETS, asset))) return { error: 'The mesh given with the clip was not found: choose it again.' };
+    fields.asset = asset;
+  }
   return { fields };
 }
 
 // ---------- HTTP -------------------------------------------------------------------------------------------
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.s4d': 'application/octet-stream' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.s4d': 'application/octet-stream',
+  '.glb': 'model/gltf-binary' };
 const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
 function sendFile(req, res, file, cache = 'no-store') {
   const headers = { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'Cache-Control': cache };
@@ -569,6 +644,16 @@ http.createServer(async (req, res) => {
       jobs.push(job); save(); pump();
       return json(res, 200, { job });
     }
+    if (p === '/api/asset' && req.method === 'POST') {          // a mesh for ActionMeshV2 to animate; answers its stored name
+      if (READONLY) return json(res, 409, { error: 'read-only test instance' });
+      const ext = path.extname(String(url.searchParams.get('name') ?? '')).toLowerCase();
+      if (!['.glb', '.obj'].includes(ext)) return json(res, 400, { error: 'The mesh must be a GLB or OBJ file.' });
+      fs.mkdirSync(ASSETS, { recursive: true });
+      const asset = `${slug(String(url.searchParams.get('name')))}-${newId()}${ext}`, dst = path.join(ASSETS, asset);
+      await new Promise((ok, fail) => { const w = fs.createWriteStream(dst); req.pipe(w); w.on('finish', ok); w.on('error', fail); req.on('error', fail); });
+      if (fs.statSync(dst).size > 512 * 1048576) { fs.unlinkSync(dst); return json(res, 413, { error: 'The mesh is larger than 512 MB.' }); }
+      return json(res, 200, { asset });
+    }
     const ren = p.match(/^\/api\/jobs\/([\w-]+)\/rename$/);
     if (ren && req.method === 'POST') {                        // body: { title }
       let body = ''; for await (const c of req) body += c;
@@ -604,11 +689,19 @@ http.createServer(async (req, res) => {
       const [, run, rest] = play;
       const dir = path.join(DATA, 'web', run);
       if (!fs.existsSync(dir)) return json(res, 404, { error: 'no such run' });
-      if (rest === '' || rest === 'index.html') return sendFile(req, res, path.join(WEB, '4d.html'));
+      const mesh = isMeshRun(run);                                // an animated mesh opens in the mesh player
+      if (rest === '' || rest === 'index.html') return sendFile(req, res, path.join(WEB, mesh ? 'mesh.html' : '4d.html'));
       if (rest === '4d-worker.js') return sendFile(req, res, path.join(WEB, '4d-worker.js'));
       if (rest === 'models.json') {
         const entry = library().find((x) => x.run === run);
-        return json(res, 200, { ...models(run), title: entry?.title ?? pretty(run), info: entry?.info ?? null });
+        return json(res, 200, { ...models(run), title: entry?.title ?? pretty(run), info: entry?.info ?? null, mesh: mesh ? meshInfo(run) : undefined });
+      }
+      if (rest === 'animated.glb' && fs.existsSync(path.join(dir, rest))) {
+        if (url.searchParams.get('download')) {
+          const title = (library().find((x) => x.run === run)?.title ?? run).replace(/[^\w -]+/g, '').trim() || run;
+          res.setHeader('Content-Disposition', `attachment; filename="${title}.glb"`);
+        }
+        return sendFile(req, res, path.join(dir, rest));
       }
       if (/^poster\.(webp|png)$/.test(rest) && fs.existsSync(path.join(dir, rest))) {
         res.writeHead(200, { 'Content-Type': rest.endsWith('webp') ? 'image/webp' : 'image/png', 'Cache-Control': 'max-age=300' });

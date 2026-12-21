@@ -314,6 +314,8 @@ pre.code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 <footer class="credits">
   Built on <a href="https://github.com/ant-research/4DAnyone" target="_blank" rel="noopener">4DAnyone</a> (Ant Research) ·
   optional <a href="https://github.com/nathalie000/4DAnything" target="_blank" rel="noopener">4DAnything</a> (CMU) ·
+  optional <a href="https://github.com/facebookresearch/ActionMeshV2" target="_blank" rel="noopener">ActionMeshV2</a> (Meta, UCL) with
+  <a href="https://github.com/VAST-AI-Research/TripoSG" target="_blank" rel="noopener">TripoSG</a> ·
   <a href="https://github.com/LogosIntelligenceLab/4d-gaussian-splatting" target="_blank" rel="noopener">4D Gaussian Splatting</a> (Fudan) ·
   <a href="https://github.com/nerfstudio-project/gsplat" target="_blank" rel="noopener">gsplat</a> ·
   <a href="https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B" target="_blank" rel="noopener">Wan2.2</a> +
@@ -350,9 +352,17 @@ pre.code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
           <small>One person, whole body in frame. Generates views all around them, then fits a 4D model.</small></label>
         <label id="a4dOpt"><input type="radio" name="pipeline" value="4danything"><b>4DAnything</b><span class="time">objects · experimental</span>
           <small id="a4dNote">Any single object (an animal, a prop, a vehicle) in one pass, from 24 to 48 frames spread over the clip or the part you keep. The object only, without its background.</small></label>
+        <label id="amv2Opt"><input type="radio" name="pipeline" value="actionmeshv2"><b>ActionMeshV2</b><span class="time">mesh · experimental</span>
+          <small id="amv2Note">Any single subject as an animated mesh (GLB, for Blender or a game engine), over the whole clip. The mesh is made from the first frame and has no texture, unless you give your own.</small></label>
       </fieldset>
       <label class="field" id="promptField" hidden>Object, optional
         <input id="promptIn" maxlength="60" autocomplete="off" placeholder="dog, red car… empty = the most visible object"></label>
+      <div class="field" id="assetField" hidden>Your own mesh, optional
+        <div style="display:flex;gap:8px;align-items:center;min-width:0"><input id="assetIn" type="file" accept=".glb,.obj" hidden>
+          <button type="button" class="btn sm" id="assetBtn">Choose a GLB or OBJ…</button>
+          <span id="assetName" class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px">generated from the first frame</span>
+          <button type="button" class="icon-btn" id="assetClear" aria-label="Remove the mesh" hidden><svg class="i"><use href="#i-x"/></svg></button></div>
+      </div>
       <fieldset class="qual" id="qualField">
         <legend>Quality</legend>
         <label><input type="radio" name="preset" value="fast" checked><b>Preview</b><span class="time" id="fastTime">≈ 45 min</span>
@@ -479,6 +489,7 @@ function openNew(c) {
   $('pv').src = c.url;
   $('nameIn').value = c.name;
   vidMeta = null; fpsEst = null; $('trim').hidden = true;
+  setAsset(null);
   syncPipeline();
   $('checks').innerHTML = `<li>${icon('film')}Reading the video…</li>`;
   $('startBtn').disabled = true;
@@ -497,14 +508,17 @@ $('newDlg').addEventListener('cancel', (e) => { if (uploading) e.preventDefault(
 let vidMeta = null;   // { d, w, h } of the clip in the dialog
 const pipelineChosen = () => document.querySelector('input[name=pipeline]:checked')?.value ?? '4danyone';
 function syncPipeline() {
-  const info = lastData?.pipelines ?? {}, a4d = info['4danything'];
-  const radio = document.querySelector('input[name=pipeline][value="4danything"]');
-  radio.disabled = !a4d?.available;
-  $('a4dOpt').classList.toggle('off', !a4d?.available);
-  $('a4dOpt').title = a4d?.available ? '' : (a4d?.reason ?? 'Not installed on this computer.');
-  if (radio.disabled && radio.checked) document.querySelector('input[name=pipeline][value="4danyone"]').checked = true;
+  const info = lastData?.pipelines ?? {};
+  for (const [pid, opt] of [['4danything', 'a4dOpt'], ['actionmeshv2', 'amv2Opt']]) {     // the optional pipelines
+    const st = info[pid], radio = document.querySelector(`input[name=pipeline][value="${pid}"]`);
+    radio.disabled = !st?.available;
+    $(opt).classList.toggle('off', !st?.available);
+    $(opt).title = st?.available ? '' : (st?.reason ?? 'Not installed on this computer.');
+    if (radio.disabled && radio.checked) document.querySelector('input[name=pipeline][value="4danyone"]').checked = true;
+  }
   const id = pipelineChosen(), p = info[id]?.presets;
   $('promptField').hidden = id !== '4danything';
+  $('assetField').hidden = id !== 'actionmeshv2';
   $('maxOpt').hidden = !p?.max;
   if (!p?.max && document.querySelector('input[name=preset][value=max]').checked) document.querySelector('input[name=preset][value=fast]').checked = true;
   if (id === '4danything') {
@@ -519,6 +533,10 @@ function syncPipeline() {
       radio.disabled = off; $('maxOpt').classList.toggle('off', off); $('maxOpt').title = mx.reason ?? '';
       if (off && radio.checked) document.querySelector('input[name=preset][value=best]').checked = true;
     }
+  } else if (id === 'actionmeshv2') {
+    $('fastTime').textContent = `≈ ${p?.fast?.minutes ?? 4} min`; $('bestTime').textContent = `≈ ${p?.best?.minutes ?? 8} min`;
+    $('fastNote').textContent = `One frame in ${p?.fast?.stride ?? 2}, up to ${p?.fast?.maxFrames ?? 150} frames. Good for checking the mesh and the motion.`;
+    $('bestNote').textContent = `Every frame, up to ${p?.best?.maxFrames ?? 300}: the smoothest motion.`;
   } else {
     $('fastTime').textContent = '≈ 45 min'; $('bestTime').textContent = '≈ 3 h';
     $('fastNote').textContent = '12 camera views, 20k training steps. Good for checking a clip.';
@@ -527,6 +545,18 @@ function syncPipeline() {
   if (vidMeta) syncTrim();
 }
 $('pipeField').addEventListener('change', syncPipeline);
+// ActionMeshV2: an optional mesh of your own, animated instead of one generated from the first frame
+let assetFile = null;
+function setAsset(f) {
+  if (f && !/\.(glb|obj)$/i.test(f.name)) { toast('The mesh must be a GLB or OBJ file.', 'bad'); f = null; }
+  assetFile = f ?? null;
+  $('assetName').textContent = assetFile ? assetFile.name : 'generated from the first frame';
+  $('assetClear').hidden = !assetFile;
+  if (vidMeta) showChecks();
+}
+$('assetBtn').onclick = () => $('assetIn').click();
+$('assetIn').onchange = (e) => { setAsset(e.target.files[0]); e.target.value = ''; };
+$('assetClear').onclick = () => setAsset(null);
 $('qualField').addEventListener('change', () => { if (vidMeta) syncTrim(); });
 $('pv').addEventListener('loadedmetadata', (e) => {
   const v = e.target;
@@ -627,6 +657,17 @@ function showChecks() {
     const ar = h / w;
     checks.push([ar < 0.5 || ar > 2 ? 'bad' : 'ok', `${w}×${h}${ar < 0.5 || ar > 2 ? ': too wide or too tall (4DAnything needs an aspect ratio between 1:2 and 2:1)' : ''}`]);
     checks.push(['ok', 'One object, clearly visible. Name it above when other things move in the clip']);
+  } else if (pipelineChosen() === 'actionmeshv2') {
+    const ps = lastData?.pipelines?.actionmeshv2?.presets?.[presetChosen()] ?? { stride: 1, maxFrames: 300 };
+    if (fpsEst) {
+      const span = Math.max(1, Math.round(d * fpsEst)), all = Math.ceil(span / ps.stride), used = Math.min(all, ps.maxFrames);
+      if (used < 16) checks.push(['bad', `Too short: ${used} frames would be used. ActionMeshV2 needs at least 16${ps.stride > 1 ? ' (Production uses every frame)' : ''}.`]);
+      else checks.push([all > used ? 'warn' : 'ok', `${used} frames used, ${(fpsEst / ps.stride).toFixed(1)} per second${all > used
+        ? `: only the first ${(used * ps.stride / fpsEst).toFixed(1)} s. Keep a shorter part (Set start / Set end) to choose which.` : '.'}`]);
+    } else if (d < 0.6) checks.push(['bad', `Too short: ${d.toFixed(1)} s.`]);
+    checks.push(['ok', `${w}×${h}. One subject, whole in frame the whole time, standing out from its background`]);
+    checks.push(assetFile ? ['warn', 'Your mesh must be posed as the first frame of the part kept, Y up. It keeps its topology, UVs and textures.']
+      : ['ok', `The mesh is generated from the first frame${trimmed() ? ' of the part kept' : ''}: start where the subject shows clearly. It has no texture.`]);
   } else {
     const part = trimmed() ? 'of the part kept' : '';
     if (d < 4.1) checks.push(['bad', `Too short: ${d.toFixed(1)} s. At least 4.1 s is needed.`]);
@@ -663,9 +704,14 @@ $('startBtn').onclick = async () => {
     + (trimmed() ? `&trimIn=${trim.a.toFixed(3)}&trimOut=${trim.b.toFixed(3)}` : '');
   const title = $('nameIn').value.trim();
   $('startBtn').disabled = true;
-  let job, why = '';
+  let job, why = '', asset = '';
+  if (pipeline === 'actionmeshv2' && assetFile) {             // the mesh goes first; the capture then names it
+    try { asset = `&asset=${encodeURIComponent((await api(`/api/asset?name=${encodeURIComponent(assetFile.name)}`, { method: 'POST', body: assetFile })).asset)}`; }
+    catch (e) { toast(`Could not send the mesh: ${e.message}`, 'bad'); $('startBtn').disabled = false; return; }
+  }
+  const extraAll = extra + asset;
   if (chosen.kind === 'example') {
-    try { job = (await api(`/api/start?clip=${encodeURIComponent(chosen.clip)}&preset=${preset}${extra}`, { method: 'POST' })).job; }
+    try { job = (await api(`/api/start?clip=${encodeURIComponent(chosen.clip)}&preset=${preset}${extraAll}`, { method: 'POST' })).job; }
     catch (e) { why = e.message; console.error('[4D Studio] could not start the capture:', e); }
   } else {
     uploading = true;
@@ -683,7 +729,7 @@ $('startBtn').onclick = async () => {
         }
         resolve(data?.job ?? null);
       };
-      xhr.open('POST', `/api/upload?name=${encodeURIComponent(chosen.file.name)}&preset=${preset}${extra}`);
+      xhr.open('POST', `/api/upload?name=${encodeURIComponent(chosen.file.name)}&preset=${preset}${extraAll}`);
       xhr.send(chosen.file);
     });
     uploading = false;
@@ -817,6 +863,7 @@ async function showDetails(id) {
     det.exitCode != null ? `<span class="pill">Exit code ${esc(det.exitCode)}</span>` : '',
     `<span class="pill">${presetName(det.preset)}</span>`, det.trim ? `<span class="pill">${det.trim[0]}–${det.trim[1]} s</span>` : '',
     det.pipeline === '4danything' ? `<span class="pill">4DAnything${det.prompt ? ` · ${esc(det.prompt)}` : ''}</span>` : '',
+    det.pipeline === 'actionmeshv2' ? '<span class="pill">ActionMeshV2</span>' : '',
     det.started ? `<span class="pill">Started ${esc(when(det.started))}</span>` : '',
     det.failedAt ? `<span class="pill">Failed ${esc(when(det.failedAt))}</span>` : '',
     `<span class="pill mono">${esc(det.run)}</span>`,
@@ -882,7 +929,8 @@ function cardHTML(j) {
   const ready = j.status === 'done', active = j.status === 'running' || j.status === 'queued', failed = !ready && !active;
   const info = j.info;
   const badges = [j.example ? '<span class="badge accent">Example</span>' : '', !j.example && !j.external ? `<span class="badge">${presetName(j.preset)}</span>` : '',
-    j.pipeline === '4danything' ? '<span class="badge">4DAnything</span>' : ''].join('');
+    j.pipeline === '4danything' ? '<span class="badge">4DAnything</span>' : '',
+    j.pipeline === 'actionmeshv2' || info?.mesh ? '<span class="badge">Mesh</span>' : ''].join('');
   let media = '';
   if (j.poster && j.cutout) media = `<img class="cutout" src="${esc(j.poster)}" alt="" loading="lazy"><span class="floor"></span>`;
   else if (j.poster) media = `<img src="${esc(j.poster)}" alt="" loading="lazy">`;
@@ -903,8 +951,9 @@ function cardHTML(j) {
       ${cancelled ? '' : `<button class="btn sm" data-a="details">${icon('log')}View error</button>`}</div>`;
     meta = cancelled ? 'Stopped before it finished' : esc(j.error ?? 'Something went wrong');
   } else {
-    overlay = `<span class="play-hint"><span>${icon('play')}</span></span>${info ? `<span class="dur">${info.seconds.toFixed(1)} s</span>` : ''}`;
-    meta = [info ? `${info.mb} MB` : null, info ? `${Math.round(info.gaussians / 1000)}k splats` : null,
+    overlay = `<span class="play-hint"><span>${icon('play')}</span></span>${info?.seconds != null ? `<span class="dur">${info.seconds.toFixed(1)} s</span>` : ''}`;
+    meta = [info ? `${info.mb} MB` : null, info?.mesh ? (info.faces ? `${Math.round(info.faces / 1000)}k faces` : 'mesh')
+              : info ? `${Math.round(info.gaussians / 1000)}k splats` : null,
             j.finished && !j.external ? new Date(j.finished).toLocaleDateString([], { day: 'numeric', month: 'short' }) : null].filter(Boolean).join(' · ');
   }
   const thumb = ready
@@ -919,6 +968,7 @@ function cardHTML(j) {
 function menuHTML(j) {
   const items = [];
   if (j.status === 'done') items.push(`<a href="/play/${encodeURIComponent(j.run)}/">${icon('open')}Open player</a>`);
+  if (j.status === 'done' && j.info?.mesh) items.push(`<a href="/play/${encodeURIComponent(j.run)}/animated.glb?download=1" download>${icon('download')}Download GLB</a>`);
   items.push(`<button data-a="rename">${icon('edit')}Rename</button>`);
   if (j.video) items.push(`<button data-a="source">${icon('film')}Source video</button>`);
   if (j.status === 'failed') items.push(`<button data-a="details">${icon('alert')}View error</button>`);
