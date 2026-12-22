@@ -253,7 +253,7 @@ CC BY-NC 4.0. The result is for research and teaching use. See [CREDITS.md](CRED
 | Path | What |
 |---|---|
 | `setup.ps1` | one-time setup (above) |
-| `app\` | the app: `server.mjs` (API, job queue, static files), `index.html` (UI), `pipeline.sh`, `poster.py`, `examples.sh`, `examples.json`, `start.ps1`; for 4DAnything: `pipeline_a4d.sh`, `poster_a4d.py`, `a4d_weights.sh`; for ActionMeshV2: `pipeline_amv2.sh`, `amv2_mask.py`, `poster_amv2.py`, `amv2_weights.sh` |
+| `app\` | the app: `server.mjs` (API, job queue, static files), `index.html` (UI), `pipeline.sh`, `poster.py`, `examples.sh`, `examples.json`, `start.ps1`; for 4DAnything: `pipeline_a4d.sh`, `poster_a4d.py`, `a4d_weights.sh`; for ActionMeshV2: `pipeline_amv2.sh`, `amv2_mask.py` (masks), `amv2_run.py` (the model), `poster_amv2.py` (mesh poster), `amv2_export_gs.py` (Gaussian frames and poster), `amv2_weights.sh` |
 | `web\` | the 4D player (`4d.html`, `4d-worker.js`), the mesh player (`mesh.html`, tested by `check_mesh.mjs`), the exporters `export_4d.py` (4DAnyone) and `export_a4d.py` (4DAnything, tested by `test_export_a4d.py`), the SOG player (`index.html`), the standalone server `serve.mjs`, helper scripts, `fidelity\` checks |
 | `docker\` | `Dockerfile`, `Dockerfile.a4d` and `Dockerfile.amv2` (optional), `compose.yaml` (services `fdanyone` and, with the `4danything` and `actionmeshv2` profiles, `a4d` and `amv2`), `.env.example`, `config.ps1` (reads `.env` for the PowerShell scripts) |
 | `lichtfeld\` | optional per-frame 3DGS scripts for LichtFeld Studio |
