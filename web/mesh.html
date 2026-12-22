@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4D Mesh Player</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ffb86b'/%3E%3Ctext x='16' y='21.5' font-family='system-ui,sans-serif' font-size='14' font-weight='800' text-anchor='middle' fill='%231a1205'%3E4D%3C/text%3E%3C/svg%3E">
+<style>
+  :root { --bg:#0c0c0e; --panel:rgba(20,20,23,.84); --fg:#ededf0; --muted:#85858f; --accent:#ffb86b; --track:#34343c; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:14px/1.4 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  .top { position:fixed; top:12px; left:16px; right:16px; display:flex; justify-content:space-between; gap:12px; pointer-events:none; }
+  .tag { background:var(--panel); padding:6px 10px; border-radius:8px; color:var(--muted); font-size:12px; pointer-events:auto; }
+  .tag b { color:var(--fg); font-weight:600; }
+  .tag a { color:var(--fg); text-decoration:none; }
+  .bar { position:fixed; left:16px; right:16px; bottom:16px; background:var(--panel); border-radius:12px; padding:10px 14px;
+         display:flex; align-items:center; gap:12px; backdrop-filter:blur(8px); }
+  button, select, a.btn { background:transparent; color:var(--fg); border:1px solid var(--track); border-radius:8px; height:34px; padding:0 10px;
+         font:inherit; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; white-space:nowrap; }
+  button:hover, select:hover, a.btn:hover { border-color:var(--accent); }
+  select option { background:#141417; }
+  #play { width:44px; justify-content:center; font-size:16px; }
+  input[type=range] { flex:1; margin:0; background:transparent; -webkit-appearance:none; appearance:none; height:34px; }
+  input[type=range]::-webkit-slider-runnable-track { height:4px; border-radius:2px; background:var(--track); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:14px; height:14px; margin-top:-5px; border-radius:50%; background:var(--accent); }
+  input[type=range]::-moz-range-track { height:4px; border-radius:2px; background:var(--track); }
+  input[type=range]::-moz-range-thumb { width:14px; height:14px; border:0; border-radius:50%; background:var(--accent); }
+  #time { min-width:118px; text-align:right; font-variant-numeric:tabular-nums; color:var(--muted); }
+  .help { position:fixed; right:16px; bottom:78px; font-size:12px; color:var(--muted); background:var(--panel); padding:6px 10px; border-radius:8px; }
+  #loadText { position:fixed; inset:0; display:grid; place-items:center; color:var(--muted); pointer-events:none; text-align:center; padding:0 24px; }
+  @media (max-width:640px) { .help, #speed, #loop, #wire { display:none; } .bar { gap:8px; padding:8px 10px; } #time { min-width:84px; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="top"><span class="tag"><a href="/" title="Back to the library">←</a> &nbsp;<b id="subtitle">Animated mesh</b></span><span class="tag" id="stats"></span></div>
+<div id="loadText">Loading…</div>
+<div class="help">drag: orbit · right-drag / shift-drag: pan · wheel: zoom · space: play · ←/→: step · L: loop · W: wireframe · R: reset view</div>
+<div class="bar">
+  <button id="play" title="Play / pause (space)">▶</button>
+  <input id="seek" type="range" min="0" max="1000" step="any" value="0" aria-label="Time">
+  <span id="time">0.00 s</span>
+  <select id="speed" title="Playback speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+  <button id="loop" title="Loop (L)">⟲ on</button>
+  <button id="wire" title="Wireframe (W)">Wire</button>
+  <a class="btn" id="download" title="Download the animated mesh (glTF binary: Blender, Unreal, any glTF viewer)">GLB ↓</a>
+</div>
+<script type="module">
+// Player for an animated mesh (animated.glb, written by ActionMeshV2: one mesh, a glTF skin or morph targets, one
+// animation). The file is small and loads whole; PlayCanvas plays the animation, this page drives its clock.
+//   ?file=<name>.glb loads another file of the same folder; models.json (optional) gives the title and facts.
+import * as pc from 'https://cdn.jsdelivr.net/npm/playcanvas@2.23.3/build/playcanvas.mjs';
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const file = /^[\w.-]+\.glb$/.test(params.get('file') ?? '') ? params.get('file') : 'animated.glb';
+let meta = {};
+try { meta = await (await fetch('models.json', { cache: 'no-store' })).json(); } catch { /* standalone folder */ }
+const info = meta.mesh ?? {};
+if (meta.title) { $('subtitle').textContent = meta.title; document.title = `${meta.title} · 4D Studio`; }
+$('download').href = `${file}?download=1`;
+$('download').setAttribute('download', `${(meta.title ?? 'animated').replace(/[^\w -]+/g, '').trim() || 'animated'}.glb`);
+
+const canvas = $('c');
+const app = new pc.Application(canvas, { graphicsDeviceOptions: { antialias: true } });
+app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
+app.setCanvasResolution(pc.RESOLUTION_AUTO);
+window.addEventListener('resize', () => app.resizeCanvas());
+app.scene.ambientLight = new pc.Color(0.5, 0.51, 0.55);
+app.start();
+
+const FOV = 40;
+const camera = new pc.Entity('camera');
+camera.addComponent('camera', { clearColor: new pc.Color(0.085, 0.087, 0.098), fov: FOV, nearClip: 0.01, farClip: 1000,
+  toneMapping: pc.TONEMAP_ACES2 ?? pc.TONEMAP_ACES, gammaCorrection: pc.GAMMA_SRGB });
+app.root.addChild(camera);
+// three lights that follow the camera, so the mesh reads from every side: a warm key from the upper left, a cool
+// fill from the right, and a rim from behind that outlines the shape against the background
+for (const [name, euler, color, intensity] of [['key', [50, 35, 0], [1, 0.96, 0.9], 1.6], ['fill', [15, -60, 0], [0.75, 0.84, 1], 0.55],
+  ['rim', [-25, 165, 0], [0.9, 0.95, 1], 1.1]]) {
+  const light = new pc.Entity(name);
+  light.addComponent('light', { type: 'directional', color: new pc.Color(...color), intensity });
+  light.setLocalEulerAngles(...euler);
+  camera.addChild(light);
+}
+// A mesh without texture or vertex colours (generated by TripoSG) gets a light clay with a soft sheen.
+function clay(instances) {
+  for (const mi of instances) {
+    const m = mi.material;
+    if (!m || m.diffuseMap || m.diffuseVertexColor || mi.mesh.vertexBuffer.format.hasColor) continue;
+    m.diffuse = new pc.Color(0.78, 0.76, 0.73);
+    m.useMetalness = true; m.metalness = 0; m.gloss = 0.45;
+    m.update();
+  }
+}
+
+// ---------- orbit camera ----------
+const home = { target: new pc.Vec3(), yaw: 25, pitch: -10, dist: 3 };
+const orbit = { ...home, target: home.target.clone() };
+function applyCamera() {
+  const q = new pc.Quat().setFromEulerAngles(orbit.pitch, orbit.yaw, 0);
+  camera.setPosition(orbit.target.clone().add(q.transformVector(new pc.Vec3(0, 0, 1)).mulScalar(orbit.dist)));
+  camera.setRotation(q);
+}
+function resetView() { Object.assign(orbit, home, { target: home.target.clone() }); applyCamera(); }
+const pointers = new Map();
+let pinch = 0;
+const zoomTo = (d) => { orbit.dist = Math.min(home.dist * 20, Math.max(home.dist * 0.02, d)); };
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, e); });
+for (const t of ['pointerup', 'pointercancel']) canvas.addEventListener(t, (e) => { pointers.delete(e.pointerId); pinch = 0; });
+canvas.addEventListener('pointermove', (e) => {
+  const prev = pointers.get(e.pointerId);
+  if (!prev) return;
+  const dx = e.clientX - prev.clientX, dy = e.clientY - prev.clientY;
+  pointers.set(e.pointerId, e);
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (pinch) zoomTo(orbit.dist * pinch / d);
+    pinch = d;
+  } else if (e.buttons & 2 || e.buttons & 4 || e.shiftKey) {
+    const s = orbit.dist * 0.0015;
+    orbit.target.add(camera.right.clone().mulScalar(-dx * s)).add(camera.up.clone().mulScalar(dy * s));
+  } else {
+    orbit.yaw -= dx * 0.3;
+    orbit.pitch = Math.min(89, Math.max(-89, orbit.pitch - dy * 0.3));
+  }
+  applyCamera();
+});
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoomTo(orbit.dist * Math.exp(e.deltaY * 0.001)); applyCamera(); }, { passive: false });
+
+// ---------- the mesh ----------
+let entity = null, duration = 0, fps = info.fps ?? 30, playing = false, loop = true, time = 0;
+const state = { ready: false, error: null };
+window.__mesh = state;                                   // read by web/check_mesh.mjs
+const fail = (text) => { state.error = text; $('loadText').textContent = text; console.error(text); };
+const asset = new pc.Asset(file, 'container', { url: file });
+asset.once('error', (err) => fail(`Could not load ${file}: ${err}`));
+asset.ready(() => {
+  entity = asset.resource.instantiateRenderEntity();
+  app.root.addChild(entity);
+  const instances = entity.findComponents('render').flatMap((r) => r.meshInstances);
+  if (!instances.length) return fail(`${file} holds no mesh.`);
+  clay(instances);
+  const clips = asset.resource.animations ?? [];
+  if (clips.length) {
+    entity.addComponent('anim', { activate: true, speed: 0 });      // speed 0: this page moves the clock
+    entity.anim.assignAnimation('clip', clips[0].resource);
+    duration = clips[0].resource.duration;
+  }
+  let frames = info.frames ?? (duration ? Math.round(duration * fps) + 1 : 1);
+  if (duration && info.frames > 1) fps = (info.frames - 1) / duration;
+  // frame the whole animation: bounds of the mesh at a few moments
+  const box = new pc.BoundingBox(); let first = true;
+  for (let k = 0; k <= 8; k++) {
+    setTime(duration * k / 8); entity.anim?.update(0); app.root.syncHierarchy();
+    for (const mi of instances) { mi._aabbVer = -1; if (first) { box.copy(mi.aabb); first = false; } else box.add(mi.aabb); }
+  }
+  home.target = box.center.clone();
+  home.dist = Math.max(box.halfExtents.length(), 1e-3) / Math.tan(FOV * Math.PI / 360) * 1.2;
+  camera.camera.nearClip = home.dist / 200; camera.camera.farClip = home.dist * 50;
+  resetView(); setTime(0);
+  const tris = instances.reduce((n, mi) => n + mi.mesh.primitive[0].count / 3, 0);
+  const verts = instances.reduce((n, mi) => n + mi.mesh.vertexBuffer.numVertices, 0);
+  const joints = instances.reduce((n, mi) => Math.max(n, mi.skinInstance?.bones.length ?? 0), 0);
+  $('stats').textContent = [`${(info.faces ?? Math.round(tris)).toLocaleString('en')} faces`, joints ? `${joints.toLocaleString('en')} joints` : null,
+    duration ? `${frames} frames · ${fps.toFixed(fps % 1 ? 2 : 0)} fps` : 'no animation',
+    info.bytes ? `${(info.bytes / 1048576).toFixed(1)} MB` : null].filter(Boolean).join(' · ');
+  $('loadText').style.display = 'none';
+  Object.assign(state, { ready: true, duration, frames, fps, triangles: tris, vertices: verts, joints, clips: clips.length,
+    radius: box.halfExtents.length() });
+  setPlaying(duration > 0);
+});
+app.assets.add(asset);
+app.assets.load(asset);
+
+function setTime(t) {
+  time = duration ? Math.min(duration, Math.max(0, t)) : 0;
+  if (entity?.anim?.baseLayer) entity.anim.baseLayer.activeStateCurrentTime = time;
+  state.time = time;
+  $('seek').value = duration ? 1000 * time / duration : 0;
+  $('time').textContent = duration ? `${time.toFixed(2)} / ${duration.toFixed(2)} s` : '';
+}
+function setPlaying(p) { playing = p && duration > 0; $('play').textContent = playing ? '❚❚' : '▶'; }
+app.on('update', (dt) => {
+  if (!playing) return;
+  let t = time + dt * Number($('speed').value);
+  if (t >= duration) { if (loop) t %= duration; else { t = duration; setPlaying(false); } }
+  setTime(t);
+});
+$('play').onclick = () => { if (!playing && !loop && time >= duration) setTime(0); setPlaying(!playing); };
+$('seek').oninput = (e) => { setPlaying(false); setTime(duration * e.target.value / 1000); };
+const toggleLoop = () => { loop = !loop; $('loop').textContent = loop ? '⟲ on' : '⟲ off'; };
+$('loop').onclick = toggleLoop;
+let wire = false;
+function toggleWire() {
+  wire = !wire;
+  for (const r of entity?.findComponents('render') ?? []) r.renderStyle = wire ? pc.RENDERSTYLE_WIREFRAME : pc.RENDERSTYLE_SOLID;
+  $('wire').style.borderColor = wire ? 'var(--accent)' : '';
+}
+$('wire').onclick = toggleWire;
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
+  else if (e.code === 'ArrowRight') { setPlaying(false); setTime(Math.round(time * fps + 1) / fps); }
+  else if (e.code === 'ArrowLeft') { setPlaying(false); setTime(Math.round(time * fps - 1) / fps); }
+  else if (e.code === 'KeyL') toggleLoop();
+  else if (e.code === 'KeyW') toggleWire();
+  else if (e.code === 'KeyR') resetView();
+  else if (e.code === 'KeyF') document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+});
+</script>
+</body>
+</html>

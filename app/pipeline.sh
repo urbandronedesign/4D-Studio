@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Video -> 4DAnyone views -> 4DGS fit -> web models. Runs inside the fdanyone container (cwd /app).
-#   bash /app/appsrc/pipeline.sh <video> <run> <views_per_layer> <layer_pitches_json> <steps>
+#   [TRIM_IN=<s>] [TRIM_OUT=<s>] bash /app/appsrc/pipeline.sh <video> <run> <views_per_layer> <layer_pitches_json> <steps>
+# With TRIM_IN / TRIM_OUT, only that part of the video is used (cut, frame accurate, to data/source/trimmed/<run>.mp4).
 # Re-running a run skips the views if they were finished, and the 4DGS fit resumes from its last checkpoint.
 set -euo pipefail
 video="$1"; run="$2"; vpl="$3"; pitches="$4"; steps="$5"
@@ -11,6 +12,20 @@ stamp() { echo "[$(date +%H:%M:%S)] +$(( ($(date +%s) - t0) / 60 )) min: $*"; }
 # The app reads this line to tell which stage failed (see diagnose() in server.mjs).
 stage="Checking the video"
 trap 'echo "FAILED during: $stage"' ERR
+
+if [ -n "${TRIM_IN:-}${TRIM_OUT:-}" ] && [ ! -f "$gen/.views_done" ]; then
+  cut="data/source/trimmed/$run.mp4"
+  if [ ! -f "$cut" ]; then
+    mkdir -p data/source/trimmed
+    # -ss before -i with re-encoding is frame accurate; near-lossless so the views see the same detail
+    dur=()
+    if [ -n "${TRIM_OUT:-}" ]; then dur=(-t "$(awk "BEGIN { print $TRIM_OUT - ${TRIM_IN:-0} }")"); fi
+    ffmpeg -v error -y -ss "${TRIM_IN:-0}" -i "$video" "${dur[@]}" -map 0:v:0 -c:v libx264 -crf 12 -preset fast -pix_fmt yuv420p -an "$cut.tmp.mp4"
+    mv "$cut.tmp.mp4" "$cut"
+  fi
+  stamp "trimmed to ${TRIM_IN:-0}-${TRIM_OUT:-end} s: $cut"
+  video="$cut"
+fi
 
 if [ -f "$gen/.views_done" ]; then
   stamp "SKIP inference (views already generated)"
